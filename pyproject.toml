@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spakona"
+version = "0.1.0"
+description = "Local API dependency inventory and OpenAPI change impact analysis for TypeScript repositories"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Elastic-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{name = "Varun Khanna"}]
+dependencies = ["PyYAML>=6,<7"]
+keywords = ["openapi", "breaking-changes", "typescript", "api", "ci", "mcp"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Quality Assurance",
+]
+
+[project.urls]
+Homepage = "https://getspakona.dev"
+Repository = "https://github.com/getspakona/spakona"
+
+[project.scripts]
+spakona = "spakona.cli:main"
+spakona-mcp = "spakona.mcp:main"
+
+[tool.setuptools.packages.find]
+include = ["spakona*"]

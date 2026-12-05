@@ -1,0 +1,6 @@
+spakona
+Copyright 2026 Varun Khanna
+
+Licensed under the Elastic License 2.0. See LICENSE.
+
+The source distribution and repository include small derived excerpts of third-party OpenAPI documents in tests/fixtures/, under their own licences (MIT, BSD-3-Clause, Apache-2.0). See tests/fixtures/THIRD_PARTY_NOTICES.md.

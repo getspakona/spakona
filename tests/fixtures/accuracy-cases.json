@@ -1,0 +1,149 @@
+{
+  "scope": "Curated call-site association on pinned provider excerpts; labels do not assert runtime breakage or full provider recall.",
+  "cases": [
+    {
+      "id": "stripe-card-field",
+      "provider": "stripe",
+      "code": "const response = await fetch('https://api.stripe.com/v1/customers/cus_123/cards/card_123');\nconst card = await response.json();\nreturn card.iin;\n",
+      "expected_matched": [
+        "response_property_removed|/v1/customers/{customer}/cards/{id}"
+      ],
+      "expected_unmatched": [
+        "operation_removed|/v1/fabric/service/integration_config"
+      ]
+    },
+    {
+      "id": "stripe-fabric-operation",
+      "provider": "stripe",
+      "code": "fetch('https://api.stripe.com/v1/fabric/service/integration_config');\n",
+      "expected_matched": [
+        "operation_removed|/v1/fabric/service/integration_config"
+      ],
+      "expected_unmatched": [
+        "response_property_removed|/v1/customers/{customer}/cards/{id}"
+      ]
+    },
+    {
+      "id": "stripe-sdk-only",
+      "provider": "stripe",
+      "code": "import Stripe from 'stripe';\nconst stripe = new Stripe(apiKey);\n",
+      "expected_matched": [],
+      "expected_unmatched": [
+        "operation_removed|/v1/fabric/service/integration_config",
+        "response_property_removed|/v1/customers/{customer}/cards/{id}"
+      ],
+      "expected_coverage": "partial"
+    },
+    {
+      "id": "github-rate-field",
+      "provider": "github",
+      "code": "const response = await fetch('https://api.github.com/rate_limit');\nconst limits = await response.json();\nreturn limits.rate;\n",
+      "expected_matched": [
+        "response_property_removed|/rate_limit"
+      ],
+      "expected_unmatched": []
+    },
+    {
+      "id": "github-other-path",
+      "provider": "github",
+      "code": "fetch('https://api.github.com/user');\n",
+      "expected_matched": [],
+      "expected_unmatched": [
+        "response_property_removed|/rate_limit"
+      ]
+    },
+    {
+      "id": "github-dynamic-url",
+      "provider": "github",
+      "code": "fetch(endpoint);\n",
+      "expected_matched": [],
+      "expected_unmatched": [
+        "response_property_removed|/rate_limit"
+      ],
+      "expected_coverage": "partial"
+    },
+    {
+      "id": "github-unbound-request",
+      "provider": "github",
+      "code": "import { Octokit } from '@octokit/rest';\nawait other.request('GET /rate_limit');\n",
+      "expected_matched": [],
+      "expected_unmatched": [
+        "response_property_removed|/rate_limit"
+      ],
+      "expected_coverage": "partial"
+    },
+    {
+      "id": "github-enterprise-host",
+      "provider": "github",
+      "code": "import { Octokit } from '@octokit/rest';\nconst enterprise = new Octokit({baseUrl: 'https://git.example.test/api/v3'});\nawait enterprise.request('GET /rate_limit');\n",
+      "expected_matched": [],
+      "expected_unmatched": [
+        "response_property_removed|/rate_limit"
+      ],
+      "expected_coverage": "partial"
+    },
+    {
+      "id": "stripe-unrelated-sdk-endpoint",
+      "provider": "stripe",
+      "code": "import Stripe from 'stripe';\nconst stripe = new Stripe(apiKey);\nawait stripe.customers.retrieve(customerId);\n",
+      "expected_matched": [],
+      "expected_unmatched": [
+        "operation_removed|/v1/fabric/service/integration_config",
+        "response_property_removed|/v1/customers/{customer}/cards/{id}"
+      ],
+      "expected_coverage": "partial"
+    },
+    {
+      "id": "twilio-no-contract-delta",
+      "provider": "twilio",
+      "code": "fetch('https://api.twilio.com/2010-04-01/Accounts.json');\n",
+      "expected_matched": [],
+      "expected_unmatched": []
+    },
+    {
+      "id": "cloudflare-images",
+      "provider": "cloudflare",
+      "code": "fetch('https://api.cloudflare.com/client/v4/accounts/abc123/v1/images');\n",
+      "expected_matched": [
+        "operation_removed|/accounts/{accountId}/v1/images"
+      ],
+      "expected_unmatched": []
+    },
+    {
+      "id": "cloudflare-other-path",
+      "provider": "cloudflare",
+      "code": "fetch('https://api.cloudflare.com/client/v4/zones');\n",
+      "expected_matched": [],
+      "expected_unmatched": [
+        "operation_removed|/accounts/{accountId}/v1/images"
+      ]
+    },
+    {
+      "id": "cloudflare-wrong-method",
+      "provider": "cloudflare",
+      "code": "fetch('https://api.cloudflare.com/client/v4/accounts/abc123/v1/images', {method: 'POST'});\n",
+      "expected_matched": [],
+      "expected_unmatched": [
+        "operation_removed|/accounts/{accountId}/v1/images"
+      ]
+    },
+    {
+      "id": "atlas-pipelines",
+      "provider": "mongodb-atlas",
+      "code": "fetch('https://cloud.mongodb.com/api/atlas/v2/groups/0123456789abcdef01234567/pipelines');\n",
+      "expected_matched": [
+        "operation_removed|/api/atlas/v2/groups/{groupId}/pipelines"
+      ],
+      "expected_unmatched": []
+    },
+    {
+      "id": "atlas-other-path",
+      "provider": "mongodb-atlas",
+      "code": "fetch('https://cloud.mongodb.com/api/atlas/v2/groups/0123456789abcdef01234567');\n",
+      "expected_matched": [],
+      "expected_unmatched": [
+        "operation_removed|/api/atlas/v2/groups/{groupId}/pipelines"
+      ]
+    }
+  ]
+}

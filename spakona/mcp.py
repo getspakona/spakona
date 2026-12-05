@@ -1,0 +1,167 @@
+"""Small local MCP stdio adapter over the shared engine."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from . import __version__
+from .core import SpakonaError, check_changes, explain_change, init_provider, list_providers, safe_path, save_baseline, save_inventory, scan_repository
+
+PROTOCOL_VERSION = "2025-11-25"
+TOOLS = [
+    {
+        "name": "list_providers",
+        "description": "Read this repository's own provider definitions from .spakona/providers. Definitions label hosts and SDK packages only.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "scan_dependencies",
+        "description": "Read-only scan of supported TypeScript API calls in the configured repository. Reports uncertain coverage.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "save_inventory",
+        "description": "Confirm an inspected repository scan by its scan ID and save it locally. Rejects a changed scan.",
+        "inputSchema": {"type": "object", "properties": {"scan_id": {"type": "string"}}, "required": ["scan_id"], "additionalProperties": False},
+        "annotations": {"readOnlyHint": False},
+    },
+    {
+        "name": "init_provider",
+        "description": "Create .spakona/providers/<id>.json from an OpenAPI file (path inside the repository) or https:// URL: hosts from the spec's servers, SDK package names as given. Never overwrites an existing definition. Optionally saves the spec as a baseline.",
+        "inputSchema": {"type": "object", "properties": {"spec": {"type": "string"}, "id": {"type": "string"}, "name": {"type": "string"}, "sdk_packages": {"type": "array", "items": {"type": "string"}}, "latest_spec_url": {"type": "string"}, "baseline": {"type": "string"}}, "required": ["spec"], "additionalProperties": False},
+        "annotations": {"readOnlyHint": False},
+    },
+    {
+        "name": "save_baseline",
+        "description": "Save a user-supplied OpenAPI 3.x file as a new local named baseline. Existing baselines cannot be replaced through MCP.",
+        "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "spec": {"type": "string", "description": "Path relative to the configured repository"}}, "required": ["name", "spec"], "additionalProperties": False},
+        "annotations": {"readOnlyHint": False},
+    },
+    {
+        "name": "check_changes",
+        "description": "Compare a named local baseline to a user-supplied latest OpenAPI file; map supported breaking changes and deprecations to recognized TypeScript call sites, including Stripe SDK calls.",
+        "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "latest": {"type": "string", "description": "Path relative to the configured repository, or an https:// URL. Omit to pull the provider's latest_spec_url."}, "provider": {"type": "string"}, "offline": {"type": "boolean"}, "include_existing_deprecations": {"type": "boolean"}, "include_unread_additive": {"type": "boolean"}}, "required": ["name"], "additionalProperties": False},
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "explain_change",
+        "description": "Explain one finding, its source hashes, call sites, migration considerations, and unverified steps.",
+        "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "latest": {"type": "string"}, "provider": {"type": "string"}, "offline": {"type": "boolean"}, "finding_id": {"type": "string"}}, "required": ["name", "finding_id"], "additionalProperties": False},
+        "annotations": {"readOnlyHint": True},
+    },
+]
+
+
+def _opt_str(args: dict, key: str) -> str | None:
+    value = args.get(key)
+    if value is not None and not isinstance(value, str):
+        raise SpakonaError("invalid_arguments", f"{key} must be a string")
+    return value
+
+
+def _latest_arg(root, args: dict):
+    """URLs are pulled (https only, public hosts); paths stay confined to the repository root."""
+    latest = _opt_str(args, "latest")
+    if latest is None or latest.startswith("https://"):
+        return latest
+    return safe_path(root, latest)
+
+
+def _tool(root: Path, name: str, args: dict) -> dict:
+    if name == "list_providers":
+        if args:
+            raise SpakonaError("invalid_arguments", "list_providers takes no arguments")
+        return list_providers(root)
+    if name == "scan_dependencies":
+        if args:
+            raise SpakonaError("invalid_arguments", "scan_dependencies takes no arguments")
+        return scan_repository(root)
+    if name == "save_inventory":
+        if not isinstance(args.get("scan_id"), str):
+            raise SpakonaError("invalid_arguments", "Expected scan_id string")
+        return save_inventory(root, args["scan_id"])
+    if name == "init_provider":
+        if not isinstance(args.get("spec"), str):
+            raise SpakonaError("invalid_arguments", "Expected a spec string")
+        packages = args.get("sdk_packages", [])
+        if not isinstance(packages, list) or not all(isinstance(item, str) for item in packages):
+            raise SpakonaError("invalid_arguments", "sdk_packages must be a list of strings")
+        spec = args["spec"] if args["spec"].startswith("https://") else safe_path(root, args["spec"])
+        return init_provider(root, spec, provider_id=_opt_str(args, "id"), name=_opt_str(args, "name"), sdk_packages=packages,
+                             latest_spec_url=_opt_str(args, "latest_spec_url"), baseline=_opt_str(args, "baseline"), force=False)
+    if name == "save_baseline":
+        if args.get("replace") is True:
+            raise SpakonaError("permission_denied", "MCP cannot replace an existing baseline; review and use the CLI --replace workflow")
+        if not isinstance(args.get("name"), str) or not isinstance(args.get("spec"), str) or set(args) - {"name", "spec", "replace"} or args.get("replace", False) is not False:
+            raise SpakonaError("invalid_arguments", "Expected name and spec strings; replacement is unavailable through MCP")
+        return save_baseline(root, args["name"], safe_path(root, args["spec"]))
+    if name == "check_changes":
+        if not isinstance(args.get("name"), str) or not isinstance(args.get("include_existing_deprecations", False), bool):
+            raise SpakonaError("invalid_arguments", "Expected a name string")
+        return check_changes(root, args["name"], _latest_arg(root, args), provider=_opt_str(args, "provider"), offline=args.get("offline") is True, include_existing_deprecations=args.get("include_existing_deprecations", False), include_unread_additive=args.get("include_unread_additive") is True)
+    if name == "explain_change":
+        if not all(isinstance(args.get(key), str) for key in ("name", "finding_id")):
+            raise SpakonaError("invalid_arguments", "Expected name and finding_id strings")
+        return explain_change(root, args["name"], _latest_arg(root, args), args["finding_id"], provider=_opt_str(args, "provider"), offline=args.get("offline") is True)
+    raise SpakonaError("unknown_tool", f"Unknown tool: {name}")
+
+
+def _response(request: dict, root: Path) -> dict | None:
+    ident = request.get("id")
+    if request.get("jsonrpc") != "2.0" or not isinstance(request.get("method"), str):
+        return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32600, "message": "Invalid JSON-RPC request"}}
+    method = request["method"]
+    if ident is None:
+        return None  # Notifications have no reply.
+    if method == "initialize":
+        requested = request.get("params", {}).get("protocolVersion")
+        version = requested if requested in {"2025-11-25", "2025-06-18", "2025-03-26"} else PROTOCOL_VERSION
+        result = {"protocolVersion": version, "capabilities": {"tools": {}}, "serverInfo": {"name": "spakona", "version": __version__}}
+    elif method == "ping":
+        result = {}
+    elif method == "tools/list":
+        result = {"tools": TOOLS}
+    elif method == "tools/call":
+        params = request.get("params")
+        if not isinstance(params, dict) or not isinstance(params.get("name"), str) or not isinstance(params.get("arguments", {}), dict):
+            return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32602, "message": "Invalid tool call"}}
+        try:
+            output = _tool(root, params["name"], params.get("arguments", {}))
+            result = {"content": [{"type": "text", "text": json.dumps(output, ensure_ascii=False)}], "structuredContent": output, "isError": False}
+        except (SpakonaError, FileNotFoundError, PermissionError) as exc:
+            result = {"content": [{"type": "text", "text": json.dumps({"code": getattr(exc, "code", "invalid_path"), "message": str(exc)})}], "isError": True}
+    else:
+        return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32601, "message": "Method not found"}}
+    return {"jsonrpc": "2.0", "id": ident, "result": result}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="spakona-mcp")
+    parser.add_argument("--root", type=Path, required=True, help="Only repository whose files this MCP process may access")
+    args = parser.parse_args(argv)
+    root = args.root.resolve(strict=True)
+    if not root.is_dir():
+        parser.error("--root must be a directory")
+    for line in sys.stdin.buffer:
+        try:
+            if len(line) > 1024 * 1024:
+                raise ValueError("MCP message exceeds 1 MiB")
+            request = json.loads(line)
+            if not isinstance(request, dict):
+                raise ValueError("MCP message must be an object")
+            reply = _response(request, root)
+        except (ValueError, UnicodeDecodeError):
+            reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+        if reply is not None:
+            sys.stdout.write(json.dumps(reply, ensure_ascii=False, separators=(",", ":")) + "\n")
+            sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,40 @@
+/* spakona brand fonts — self-hosted.
+   Put the fonts/ folder next to this file (or adjust the url() paths). */
+
+/* Monoton: wordmark and big display headings only. */
+@font-face {
+  font-family: "Monoton";
+  src: url("fonts/Monoton-Regular.woff2") format("woff2"),
+       url("fonts/Monoton-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* Inter (variable): all UI, docs and body text. One file covers weights 100–900. */
+@font-face {
+  font-family: "Inter";
+  src: url("fonts/Inter-Variable.woff2") format("woff2-variations"),
+       url("fonts/Inter-Variable.woff2") format("woff2"),
+       url("fonts/Inter-Variable.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --font-display: "Monoton", "Inter", system-ui, sans-serif;
+  --font-body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+
+  /* Brand colours */
+  --spakona-ink: #0E0C16;      /* dark background */
+  --spakona-black: #0B0A12;    /* solid / filled mark */
+  --spakona-pink: #FF2E88;     /* neon hand (dark backgrounds) */
+  --spakona-cyan: #19E3FF;     /* neon eye (dark backgrounds) */
+  --spakona-pink-deep: #D6146A;/* hand on light backgrounds */
+  --spakona-cyan-deep: #0089A8;/* eye on light backgrounds */
+  --spakona-text: #EDEAF6;     /* light text on dark */
+}
+
+body { font-family: var(--font-body); }
+.wordmark, .display { font-family: var(--font-display); font-weight: 400; letter-spacing: 0.04em; }

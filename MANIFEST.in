@@ -1,0 +1,6 @@
+include README.md AGENTS.md CHANGELOG.md CONTRIBUTING.md SECURITY.md LICENSE NOTICE
+recursive-include tests *.py *.json *.md
+recursive-include examples *
+prune docs
+prune .spakona
+global-exclude *.py[cod] __pycache__

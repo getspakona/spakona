@@ -1,0 +1,30 @@
+# Changelog
+
+All notable changes to spakona. Dates are release dates.
+
+## 0.1.0 (unreleased)
+
+First public release.
+
+### Contract checks
+- Compare a saved OpenAPI baseline with a newer spec and map changes to TypeScript call sites: literal `fetch`/`axios` URLs and Stripe SDK calls.
+- Breaking rules: operation removed, required parameter added, required request property added, response property removed or retyped, at the top level and up to three levels below it.
+- Additive rules: new enum values and newly nullable response properties, listed where the code reads the field (`--include-unread-additive` for all).
+- Deprecation rules for operations, parameters, request and response properties marked `deprecated: true`.
+- Composed schemas (`allOf`, `anyOf`, `oneOf`) are resolved, so a response that becomes a union isn't reported as every property removed. Whole-schema replacements and dropped union variants are grouped into one finding.
+
+### Specs and setup
+- `spakona init` (and MCP `init_provider`) creates a provider definition from an OpenAPI file or URL.
+- Small baselines: from an `https://` URL a baseline stores the URL and the document's sha256 (about 350 bytes for Stripe instead of about 9 MB) and `check` refuses a document whose hash changed; from a local file it embeds the spec without descriptions or examples (about a quarter of the size) and keeps only a repository-relative path. Baseline `schema_version` 2; version 1 baselines still load. `baseline --embed` embeds a URL spec.
+- `--spec` and `--latest` accept `https://` URLs. With `latest_spec_url` in a provider definition, `check` pulls the provider's current spec, cached and revalidated; `--offline` uses the cache.
+
+### Stripe SDK
+- Follows Stripe clients across files, path aliases, workspace packages, factories and typed fields; maps calls to operations through Stripe's `x-stripeOperations` metadata.
+- Tracks which fields a call's result is read through; findings on fields the code never reads are labelled `endpoint_match_field_not_read` and don't fail CI.
+
+### Field reads
+- Field reads are tracked on literal `fetch` (`res.json()`, destructuring, `(await fetch(url)).json()`) and `axios` (`{ data }`, `res.data.x`) results, so a fixed fetch-based call can pass. When the result escapes, the call stays flagged and the report says why (`result_use_reason`).
+
+### Interfaces
+- CLI (`spakona`) and MCP server (`spakona-mcp`) on the same engine. CI exit code 2 with `--fail-on-match`, `--fail-on-deprecation` and `--fail-on-additive`; nested matches fail CI only with `--fail-on-nested`, and the text report lists them in a separate "Held back, not gating" section so it never contradicts the `CI:` line. The report's `ci` block says what failed and what was held back.
+- `check` prints a human report by default: matching changes with file and line, files scanned, build-output folders skipped, unresolved calls, and a plain warning when no call to the API was recognised. `--json` prints the full report. Scan results now include `files_scanned`, `excluded_dirs` and `possible_wrapper_calls` (a heuristic count of calls through HTTP-named clients the scanner doesn't follow; any such call makes coverage partial).

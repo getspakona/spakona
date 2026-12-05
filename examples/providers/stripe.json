@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "id": "stripe",
+  "name": "Stripe",
+  "api_hosts": [
+    "api.stripe.com"
+  ],
+  "sdk_packages": [
+    "stripe"
+  ],
+  "contract_source": "https://github.com/stripe/openapi",
+  "latest_spec_url": "https://raw.githubusercontent.com/stripe/openapi/master/openapi/spec3.sdk.json"
+}

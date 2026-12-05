@@ -1,0 +1,20 @@
+{
+  "openapi": "3.0.0",
+  "info": {"title": "Stripe API", "version": "2026-01-28.clover"},
+  "servers": [{"url": "https://api.stripe.com/"}],
+  "paths": {
+    "/v1/customers/{customer}/cards/{id}": {
+      "get": {
+        "operationId": "GetCustomersCustomerCardsId",
+        "responses": {"200": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/card"}}}}}
+      }
+    },
+    "/v1/fabric/service/integration_config": {
+      "get": {"operationId": "GetFabricServiceIntegrationConfig", "responses": {"200": {"description": "Successful response"}}}
+    }
+  },
+  "components": {"schemas": {"card": {"type": "object", "properties": {
+    "id": {"maxLength": 5000, "type": "string", "description": "Unique identifier for the object."},
+    "iin": {"maxLength": 5000, "type": "string", "description": "Issuer identification number of the card."}
+  }}}}
+}

@@ -1,0 +1,219 @@
+# spakona
+
+**Before you bump your Stripe API version, see which of your TypeScript calls the change hits.**
+
+> **Licence:** spakona is source-available under ELv2: free to use and self-host for any purpose, including commercial; you can't offer it as a hosted service. [Licence FAQ](#licence)
+
+spakona is a local CLI and MCP server for TypeScript repositories. You give it two OpenAPI snapshots of an API your code uses, an older one and a newer one. It reports which breaking contract changes touch call sites it can find in your code, and it says plainly where it isn't sure.
+
+**Status:** v0.1.0, pre-release. Source-available under the [Elastic License 2.0](LICENSE). It runs on your machine. When you run `check`, it pulls the provider's current published OpenAPI document (if you've told it where that lives); it does not watch providers in the background, prove runtime compatibility, or write migration code.
+
+## Quick start
+
+Requirements: Python 3.11+ (PyYAML is installed as a dependency).
+
+```bash
+python3 -m pip install -e .
+spakona init --repo /path/to/repo --spec https://example.com/openapi.json --sdk-package example-sdk
+spakona scan --repo /path/to/repo --text
+spakona baseline --repo /path/to/repo --name orders --spec /path/to/old-openapi.yaml
+spakona check --repo /path/to/repo --name orders --latest /path/to/new-openapi.yaml
+spakona explain --repo /path/to/repo --name orders --latest /path/to/new-openapi.yaml --finding-id ID_FROM_CHECK
+```
+
+`--spec` and `--latest` take a local file or an `https://` URL.
+
+`check` prints a short report: which changes touch your code (file and line), what it scanned, which folders it skipped, and which calls it couldn't resolve. When it recognises no call to the API at all, it says the result tells you nothing rather than calling it clean. It also counts calls through HTTP-named clients and wrappers (`httpClient.sendRequest`, `apiClient.get`) that it doesn't follow. That count is a rough heuristic, not resolved calls. Add `--json` for the full machine-readable report.
+
+```text
+stripe: baseline "pinned" → latest 2025-11-17.clover
+
+  0 of 214 contract changes touch calls spakona can see.
+
+Scanned   412 TypeScript files · 38 stripe calls recognised (36 SDK, 2 fetch/axios)
+Skipped   build/ (88 .ts files): build output, excluded by default
+Not seen  ~240 calls through HTTP clients or wrappers (apiClient.get 180, httpClient.post 60)
+          Spakona doesn't follow these, so it can't tell which ones go to this API.
+          5 templated URLs, 2 files with dynamic fetch/axios → spakona scan --text
+
+Coverage is partial: "nothing found" is not "safe to upgrade".
+```
+
+(Illustrative output; the numbers depend on your repository.)
+
+## Check against the provider's latest spec
+
+Set the baseline to the spec for **the API version your code is pinned to**, and let `check` pull the provider's current spec each run:
+
+```bash
+# Stripe, pinned to 2025-05-28.basil: baseline from the stripe/openapi tag for that version
+spakona baseline --repo . --name stripe --provider stripe \
+  --spec https://raw.githubusercontent.com/stripe/openapi/v1774/openapi/spec3.sdk.json
+
+# Pulls latest_spec_url from .spakona/providers/stripe.json, then compares
+spakona check --repo . --name stripe --fail-on-match
+```
+
+- `check` with no `--latest` uses the `latest_spec_url` of the provider saved with the baseline (or `--provider ID`).
+- Pulled specs are cached in `.spakona/cache/specs/` and revalidated with `ETag`/`Last-Modified`, so an unchanged spec isn't downloaded again. `--offline` uses the cached copy without the network.
+- The report's `latest` block records the URL, when it was fetched, its SHA-256 and the spec's own `info.version`.
+- Only `https://` URLs on public hosts are fetched (no embedded credentials, no private or loopback addresses), up to 32 MiB.
+- A baseline built from a year-old spec instead of your pinned version mostly reports changes your code never saw. Pin it to what you actually run.
+
+Try it without any credentials using the bundled example:
+
+```bash
+demo=$(mktemp -d)
+cp examples/orders/app.ts examples/orders/baseline.yaml examples/orders/latest.yaml "$demo/"
+spakona scan --repo "$demo"
+spakona baseline --repo "$demo" --name demo --spec "$demo/baseline.yaml"
+spakona check --repo "$demo" --name demo --latest "$demo/latest.yaml"
+```
+
+## Bring your own providers
+
+spakona ships no provider list. Matching a contract change to your code works from the hosts in the OpenAPI files' `servers` entries, so no provider setup is needed for `check`.
+
+Provider definitions are optional labels. They group scan results by service, let the scanner recognise SDK imports, and tell `check` where the provider's latest spec lives.
+
+The quickest way to make one is `init`, from the provider's OpenAPI document:
+
+```bash
+spakona init --repo . --spec https://raw.githubusercontent.com/stripe/openapi/master/openapi/spec3.sdk.json \
+  --id stripe --sdk-package stripe
+```
+
+- Hosts come from the spec's `servers` (server variables filled with their defaults). Relative server URLs are skipped with a warning.
+- SDK package names aren't in a spec, so pass each with `--sdk-package`.
+- A `--spec` URL also becomes `latest_spec_url`, unless you pass `--latest-url`.
+- `--baseline NAME` saves the same spec as a baseline. Only do that when the spec matches the API version your code runs.
+- It won't overwrite an existing definition without `--force`, and it rolls back if the new file clashes with another provider's hosts or packages.
+
+Or write one JSON file per provider under `.spakona/providers/` by hand; the file name must match its `id`:
+
+```json
+{
+  "schema_version": 1,
+  "id": "stripe",
+  "name": "Stripe",
+  "api_hosts": ["api.stripe.com"],
+  "sdk_packages": ["stripe"],
+  "contract_source": "https://github.com/stripe/openapi",
+  "latest_spec_url": "https://raw.githubusercontent.com/stripe/openapi/master/openapi/spec3.sdk.json"
+}
+```
+
+- `api_hosts`: exact hostnames, no scheme or path. Literal `fetch`/`axios` calls to these hosts are labelled with this provider.
+- `sdk_packages` (optional): exact npm package names. Imports of these packages are reported, and marked as partial coverage, because an import alone doesn't show which endpoints are called.
+- `latest_spec_url` (optional): `https://` URL of the provider's current published OpenAPI document. `check` pulls it when you don't pass `--latest`.
+- `contract_source` and `notes` (optional): free text for your team.
+
+A definition never claims that spakona covers the provider's endpoints or understands its versioning. [`examples/providers/stripe.json`](examples/providers/stripe.json) is the worked example.
+
+## Stripe SDK calls
+
+Stripe is the one SDK spakona follows. It finds calls such as `stripe.checkout.sessions.create(...)` on values it knows are Stripe clients:
+
+- clients created with `new Stripe(...)` in the same file, including class fields (`this.stripe = new Stripe(...)`);
+- clients imported from another module that creates them, through relative paths, path aliases such as `@/lib/stripe`, workspace packages and `export *` barrels;
+- clients returned by an exported factory such as `getStripe()`;
+- values annotated with the `Stripe` type, such as `private readonly stripe: Stripe`.
+
+The scan records the call (`checkout.sessions.create`). `check` turns it into an HTTP method and path using the Stripe OpenAPI file you compare, when that file carries Stripe's SDK metadata (`x-stripeOperations`, present in Stripe's `openapi.spec3.sdk.json`). Use that file for Stripe baselines. Without it, only `customers.retrieve` is mapped. Clients passed in through dependency injection or untyped options, and sub-resource methods such as `customers.createTaxId`, are not mapped; `check` reports how many SDK calls it mapped and how many it could not.
+
+`spakona providers --repo PATH` lists what a repository defines.
+
+## Where state lives
+
+Everything spakona writes stays inside the scanned repository's `.spakona/` folder:
+
+- `.spakona/providers/`: your provider definitions. Commit these.
+- `.spakona/inventory.json`: the reviewed scan, saved by `save-inventory --scan-id ID`. It is reported as stale if the code changes afterwards.
+- `.spakona/baselines/`: named baselines. Commit these too. A baseline saved from an `https://` URL stores only the URL and the document's sha256, a few hundred bytes; `check` pulls the document again (cached under `.spakona/cache/`) and refuses it if the hash changed, so use a URL pinned to a tag or commit. A baseline saved from a local file embeds the spec, compacted to what the comparison needs (descriptions and examples dropped), because the file may change later; it keeps the file's path relative to the repository, or only its name when the file is outside. `baseline --embed` embeds a URL spec too. An embedded spec may be sensitive.
+
+A typical ignore rule that keeps providers shared and everything else local:
+
+```gitignore
+.spakona/*
+!.spakona/providers/
+!.spakona/baselines/
+```
+
+## Using it in CI
+
+`spakona check ... --fail-on-match` exits with code 2 when a supported breaking change matches a call site it found. `--fail-on-deprecation` does the same for deprecations, and `--fail-on-additive` for additive changes on fields the code reads. Exit code 1 means an input or source error. Exit code 0 doesn't prove the new API is compatible.
+
+What doesn't fail CI, though it's still listed in the report:
+
+- findings labelled `endpoint_match_field_not_read`;
+- nested findings (`a.b[].c`), unless you add `--fail-on-nested`. spakona tracks which top-level fields your code reads, not nested ones, so a nested match only says you call the endpoint.
+
+The text report lists nested matches in their own "Held back, not gating" section, never under `BREAKING`, and ends with a `CI:` line. With `--json`, the report's `ci` block lists the finding ids that failed the run and the ids held back (`held_back`, counted in `nested_held_back`). Use `--json` in scripts; the text layout may change.
+
+## MCP server
+
+Run one MCP process per approved repository root. The host launches it over stdio:
+
+```json
+{
+  "mcpServers": {
+    "spakona": {
+      "command": "spakona-mcp",
+      "args": ["--root", "/absolute/path/to/repository"]
+    }
+  }
+}
+```
+
+Tools: `list_providers`, `scan_dependencies`, `save_inventory`, `init_provider`, `save_baseline`, `check_changes`, `explain_change`. File paths given to the server are confined to `--root`; `https://` spec URLs are fetched under the same rules as the CLI. It writes only when `save_inventory`, `init_provider` or `save_baseline` is called. It cannot overwrite a provider definition or replace an existing baseline; use the CLI's `init --force` or `baseline --replace` (which archives the previous record first).
+
+[`AGENTS.md`](AGENTS.md) tells a coding agent how to set spakona up in a repository and how to read its results.
+
+## What the results mean
+
+Breaking change rules (`severity: potential_breaking`): removed operation, newly required parameter, newly required request property, and removed or retyped response property, at the top level and down to three levels below it (`items.data[].price`).
+
+Additive change rules (`severity: additive`): a response property gains enum values, or can now be null. Spec-wise these aren't breaking, but a `switch` or an exhaustive type on that field can fall through. Providers add these constantly, so they're listed only where the code reads the field; `coverage.additive_hidden` counts the rest and `--include-unread-additive` shows them.
+
+Deprecation rules flag what is about to change: an operation, parameter, request property or top-level response property that the newer spec marks `deprecated: true` and the older one did not. Deprecations are reported with `severity: deprecation`, separately from breaking changes. Add `--include-existing-deprecations` to also list items that were already deprecated in the baseline. These rules only see what providers mark in their specs; many announce deprecations only in changelogs.
+
+- `inferred_field_use_version_unknown`: the code reads the changed field from the call's result (a Stripe SDK call, a literal `fetch` followed by a local `response.json()`, or a literal `axios` call's `data`). The data flow and your deployed API version still need review.
+- `endpoint_match_version_unknown`: the changed endpoint matches a call site, but use of the changed field and the API version are unverified.
+- `endpoint_match_field_not_read`: the changed endpoint matches, but every matching call's result is assigned and read only through fields spakona can list, and the changed field isn't one of them. This works for Stripe SDK calls and literal `fetch`/`axios` calls. These don't trip `--fail-on-match`. If a result is returned, passed to another function, spread or reassigned, spakona can't tell, and the finding stays `endpoint_match_version_unknown`; the reference's `result_use` is then `unknown` (with `result_use_reason` for fetch/axios), and the text report marks the call "field use unknown, flagged to be safe".
+- `endpoint_match_method_and_version_unknown`: a literal URL matches, but the HTTP method wasn't resolved.
+- `not_matched_in_supported_scan`: no supported call matched, and the scan found nothing it couldn't read. This doesn't prove the API is unused.
+- `unknown`: the spec hosts or the scan coverage aren't enough to decide.
+- Nested findings (`a.b[].c`) never get `inferred_field_use_*`: only top-level field reads are tracked, so reading `data` says nothing about `data[].discount.coupon`.
+- `no_supported_breaking_changes_detected`: no rule fired. This doesn't mean the new API behaves the same.
+
+## Limits
+
+- TypeScript only (`.ts`, `.tsx`, `.mts`, `.cts`).
+- Recognised calls: literal `fetch`/`axios` URLs, imports of SDK packages you define, and Stripe SDK calls as described above. Dynamic URLs, wrappers and custom base URLs are reported as unresolved, not as safe.
+- OpenAPI 3.x JSON or YAML with internal `$ref` only. No external references, YAML anchors, GraphQL or gRPC.
+- Response properties are compared to three levels below the top, through `$ref`, `allOf`, `anyOf` and `oneOf`, stopping at reference cycles. A property counts as removed only when no variant of the new response has it; if a variant can't be listed (a free-form object), removals under it aren't reported. When every property under one parent disappears, or more than three siblings do, that's one finding, not one per property.
+- Becoming nullable is an additive change, not a type change. Narrowing `number` to `integer` isn't reported. An id that becomes expandable to an object (marked with `x-expansionResources`, as Stripe does) isn't reported as a type change, because the object only comes back when you ask for it.
+- Behaviour and runtime responses are not checked.
+- API version applicability isn't evaluated.
+
+## Development
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
+```
+
+The tests cover the change, additive and deprecation rules, composed schemas, spec pulling, `init`, provider definitions, baseline safety, path confinement, CLI/MCP parity, naming, and a small hand-labelled corpus of call-site decisions built on [provider excerpt fixtures](tests/fixtures/README.md). That corpus is a regression check, not a measure of real-world accuracy.
+
+## Licence
+
+Elastic License 2.0 (ELv2). Copyright 2026 Varun Khanna. See [LICENSE](LICENSE) and [NOTICE](NOTICE). The answers below are a plain-English summary; the LICENSE file is what governs.
+
+**Can I use it at work, or for commercial projects?** Yes. You can use, copy and run spakona for any purpose, including commercial, at no cost.
+
+**Can I run it in CI?** Yes, in your own pipelines, including on your company's private repositories. Running spakona on your own code isn't offering it as a service.
+
+**Can I fork or modify it?** Yes. You can change it and share your changes. Anyone you give a copy to must also get the ELv2 terms, modified copies must say prominently that you changed them, and you can't remove the licence or copyright notices.
+
+**What isn't allowed?** Offering spakona to third parties as a hosted or managed service that gives them access to a substantial part of its features. ELv2 also forbids getting around licence-key functionality; spakona has none today.
+
+**Why ELv2 and not MIT or Apache-2.0?** ELv2 isn't an OSI-approved licence, which is why spakona is described as source-available. It keeps the code free to read, run, change and use commercially, while stopping anyone from selling spakona itself as their own hosted service.

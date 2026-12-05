@@ -1,0 +1,158 @@
+"""Command-line entry point for the local engine."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from .report import render_check
+from .core import SpakonaError, check_changes, explain_change, init_provider, list_providers, save_baseline, save_inventory, scan_repository
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="spakona", description="Local API dependency inventory and OpenAPI change impact analysis")
+    sub = parser.add_subparsers(dest="command", required=True)
+    scan = sub.add_parser("scan", help="Inspect supported TypeScript usage")
+    scan.add_argument("--repo", type=Path, default=Path.cwd())
+    scan.add_argument("--text", action="store_true", help="Show a concise human-readable dependency list")
+    init = sub.add_parser("init", help="Create a provider definition (.spakona/providers/ID.json) from an OpenAPI file or URL")
+    init.add_argument("--repo", type=Path, default=Path.cwd())
+    init.add_argument("--spec", required=True, help="OpenAPI file path or https:// URL")
+    init.add_argument("--id", help="Provider id (default: from the spec title)")
+    init.add_argument("--name", help="Display name (default: the spec title)")
+    init.add_argument("--sdk-package", action="append", default=[], help="npm package of the provider's SDK, e.g. stripe (repeatable)")
+    init.add_argument("--latest-url", help="https:// URL of the provider's current spec (default: --spec when it's a URL)")
+    init.add_argument("--baseline", metavar="NAME", help="Also save --spec as a baseline with this name")
+    init.add_argument("--force", action="store_true", help="Overwrite an existing definition")
+    init.add_argument("--offline", action="store_true")
+    providers = sub.add_parser("providers", help="Show this repository's provider definitions (.spakona/providers)")
+    providers.add_argument("--repo", type=Path, default=Path.cwd())
+    providers.add_argument("--json", action="store_true", help="Show full machine-readable records")
+    inventory = sub.add_parser("save-inventory", help="Confirm an inspected scan by its scan ID")
+    inventory.add_argument("--repo", type=Path, default=Path.cwd())
+    inventory.add_argument("--scan-id", required=True)
+    baseline = sub.add_parser("baseline", help="Save an explicitly selected OpenAPI baseline")
+    baseline.add_argument("--repo", type=Path, default=Path.cwd())
+    baseline.add_argument("--name", required=True)
+    baseline.add_argument("--spec", required=True, help="OpenAPI file path or https:// URL (e.g. the spec for the API version you're pinned to)")
+    baseline.add_argument("--provider", help="Provider id this baseline tracks; check then pulls that provider's latest_spec_url by default")
+    baseline.add_argument("--offline", action="store_true", help="Use the cached copy of a --spec URL; no network")
+    baseline.add_argument("--replace", action="store_true", help="Advance baseline after archiving the prior one")
+    baseline.add_argument("--embed", action="store_true", help="Embed a URL spec in the baseline instead of storing the URL and its sha256 (local files are always embedded)")
+    check = sub.add_parser("check", help="Compare latest OpenAPI to an existing baseline")
+    check.add_argument("--repo", type=Path, default=Path.cwd())
+    check.add_argument("--name", required=True)
+    check.add_argument("--latest", help="OpenAPI file path or https:// URL; default: the provider's latest_spec_url, pulled fresh")
+    check.add_argument("--provider", help="Provider id whose latest_spec_url to pull (default: the one saved with the baseline)")
+    check.add_argument("--offline", action="store_true", help="Use the last pulled copy; no network")
+    check.add_argument("--fail-on-match", action="store_true", help="Exit 2 when a supported breaking change matches a call site")
+    check.add_argument("--fail-on-deprecation", action="store_true", help="Exit 2 when a deprecation matches a call site")
+    check.add_argument("--fail-on-additive", action="store_true", help="Exit 2 when an additive change (new enum value, newly nullable) matches a call site")
+    check.add_argument("--fail-on-nested", action="store_true", help="With --fail-on-match, also fail on nested matches (a.b[].c); off by default because nested field reads aren't tracked")
+    check.add_argument("--include-unread-additive", action="store_true", help="Also list additive changes on fields the code isn't seen reading")
+    check.add_argument("--include-existing-deprecations", action="store_true", help="Also report items already deprecated in the baseline")
+    check.add_argument("--json", action="store_true", help="Print the full machine-readable report instead of the summary (for scripts and agents)")
+    explain = sub.add_parser("explain", help="Explain one finding with bounded migration guidance")
+    explain.add_argument("--repo", type=Path, default=Path.cwd())
+    explain.add_argument("--name", required=True)
+    explain.add_argument("--latest", help="OpenAPI file path or https:// URL; default: the provider's latest_spec_url")
+    explain.add_argument("--provider")
+    explain.add_argument("--offline", action="store_true")
+    explain.add_argument("--finding-id", required=True)
+    return parser
+
+
+def _spec_arg(value: str | None) -> str | Path | None:
+    """URLs pass through; anything else is a local file that must exist."""
+    if value is None or value.startswith(("https://", "http://")):
+        return value
+    return Path(value).resolve(strict=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        if args.command == "scan":
+            result = scan_repository(args.repo)
+        elif args.command == "init":
+            result = init_provider(args.repo, _spec_arg(args.spec), provider_id=args.id, name=args.name, sdk_packages=args.sdk_package,
+                                   latest_spec_url=args.latest_url, baseline=args.baseline, force=args.force, offline=args.offline)
+        elif args.command == "providers":
+            result = list_providers(args.repo)
+        elif args.command == "save-inventory":
+            result = save_inventory(args.repo, args.scan_id)
+        elif args.command == "baseline":
+            result = save_baseline(args.repo.resolve(strict=True), args.name, _spec_arg(args.spec), replace=args.replace, provider=args.provider, offline=args.offline, embed=args.embed)
+        elif args.command == "explain":
+            result = explain_change(args.repo.resolve(strict=True), args.name, _spec_arg(args.latest), args.finding_id, provider=args.provider, offline=args.offline)
+        else:
+            result = check_changes(args.repo.resolve(strict=True), args.name, _spec_arg(args.latest), provider=args.provider, offline=args.offline, include_existing_deprecations=args.include_existing_deprecations, include_unread_additive=args.include_unread_additive)
+    except (SpakonaError, FileNotFoundError, PermissionError) as exc:
+        print(json.dumps({"status": "error", "code": getattr(exc, "code", "invalid_path"), "message": str(exc)}), file=sys.stderr)
+        return 1
+    if args.command == "check":
+        result["ci"] = ci_gate(result["findings"], fail_on_match=args.fail_on_match, fail_on_deprecation=args.fail_on_deprecation,
+                               fail_on_additive=args.fail_on_additive, fail_on_nested=args.fail_on_nested)
+    if args.command == "scan" and args.text:
+        print(f"Local API dependencies in {result['root']} ({result['coverage']})")
+        for item in result["third_party_dependencies"]:
+            mapped = f", {item['mapped_sdk_calls']} mapped SDK call(s)" if item.get("mapped_sdk_calls") else ""
+            print(f"- {item['name']}: {item['sdk_imports']} SDK import(s), {item['literal_http_calls']} literal HTTP call(s){mapped}")
+            for ref in item["evidence"]:
+                print(f"  {ref['file']}:{ref['line']} ({ref['kind']})")
+        for host in result["unidentified_hosts"]:
+            print(f"- Unidentified host: {host}")
+        if not result["third_party_dependencies"] and not result["unidentified_hosts"]:
+            print("No supported third-party references found.")
+        if not result["providers_defined"]:
+            print("No providers defined in .spakona/providers/; hosts are listed but not labelled.")
+        print(f"Scanned {result['files_scanned']} TypeScript file(s).")
+        if result["excluded_dirs"]:
+            print("Skipped build output: " + ", ".join(f"{d['path']}/ ({d['typescript_files']} .ts)" for d in result["excluded_dirs"]))
+        if result["unresolved"]:
+            print(f"Unresolved scan signals: {len(result['unresolved'])}")
+        wrappers = result["possible_wrapper_calls"]
+        if wrappers["count"]:
+            top = ", ".join(f"{t['call']} {t['count']}" for t in wrappers["top"][:3])
+            print(f"Not followed: ~{wrappers['count']} call(s) through HTTP clients or wrappers ({top}).")
+        else:
+            print("Calls through your own HTTP wrappers or shared clients aren't seen.")
+    elif args.command == "check" and not args.json:
+        print(render_check(result), end="")
+    elif args.command == "providers" and not args.json:
+        if not result["providers"]:
+            print(f"No providers defined. Add JSON files to {result['directory']}/ (see examples/providers/stripe.json).")
+        for item in result["providers"]:
+            print(f"{item['name']} [{item['id']}] — {item['definition']}")
+            print(f"  SDKs: {', '.join(item['sdk_packages']) or '-'}; hosts: {', '.join(item['api_hosts']) or '-'}")
+    else:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    if args.command == "check" and result["ci"]["failing"]:
+        return 2
+    return 0
+
+
+def ci_gate(findings: list[dict], *, fail_on_match: bool, fail_on_deprecation: bool, fail_on_additive: bool, fail_on_nested: bool) -> dict:
+    """Which matched findings fail CI under the given flags.
+
+    Nested findings (a.b[].c) only match at endpoint level, because nested field reads aren't tracked,
+    so they fail CI only with --fail-on-nested. They're always listed in the report.
+    """
+    quiet = ("not_applicable", "endpoint_match_field_not_read")
+    enabled = {"potential_breaking": fail_on_match, "deprecation": fail_on_deprecation, "additive": fail_on_additive}
+    failing, held_back = [], []
+    for finding in findings:
+        if not finding["references"] or finding["applicability"].startswith(quiet) or not enabled.get(finding["severity"]):
+            continue
+        if finding["rule"].startswith("nested_") and not fail_on_nested:
+            held_back.append(finding["id"])
+            continue
+        failing.append(finding["id"])
+    return {"failing": failing, "nested_held_back": len(held_back), "held_back": held_back,
+            "flags": [name for name, on in (("fail-on-match", fail_on_match), ("fail-on-deprecation", fail_on_deprecation), ("fail-on-additive", fail_on_additive), ("fail-on-nested", fail_on_nested)) if on]}
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

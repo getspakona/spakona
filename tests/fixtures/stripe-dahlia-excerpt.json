@@ -1,0 +1,16 @@
+{
+  "openapi": "3.0.0",
+  "info": {"title": "Stripe API", "version": "2026-08-26.dahlia"},
+  "servers": [{"url": "https://api.stripe.com/"}],
+  "paths": {
+    "/v1/customers/{customer}/cards/{id}": {
+      "get": {
+        "operationId": "GetCustomersCustomerCardsId",
+        "responses": {"200": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/card"}}}}}
+      }
+    }
+  },
+  "components": {"schemas": {"card": {"type": "object", "properties": {
+    "id": {"maxLength": 5000, "type": "string", "description": "Unique identifier for the object."}
+  }}}}
+}

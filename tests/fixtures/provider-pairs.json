@@ -1,0 +1,271 @@
+{
+ "cases": [
+  {
+   "provider": "github",
+   "code": "const response = await fetch('https://api.github.com/rate_limit', {headers: {'X-GitHub-Api-Version': '2026-03-10'}});\nconst limits = await response.json();\nreturn limits.rate;\n",
+   "before": {
+    "openapi": "3.0.3",
+    "info": {
+     "title": "GitHub v3 REST API",
+     "version": "1.1.4"
+    },
+    "servers": [
+     {
+      "url": "https://api.github.com"
+     }
+    ],
+    "paths": {
+     "/rate_limit": {
+      "get": {
+       "responses": {
+        "200": {
+         "content": {
+          "application/json": {
+           "schema": {
+            "type": "object",
+            "properties": {
+             "resources": {
+              "type": "object"
+             },
+             "rate": {
+              "type": "object"
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   },
+   "after": {
+    "openapi": "3.0.3",
+    "info": {
+     "title": "GitHub v3 REST API",
+     "version": "1.1.4"
+    },
+    "servers": [
+     {
+      "url": "https://api.github.com"
+     }
+    ],
+    "paths": {
+     "/rate_limit": {
+      "get": {
+       "responses": {
+        "200": {
+         "content": {
+          "application/json": {
+           "schema": {
+            "type": "object",
+            "properties": {
+             "resources": {
+              "type": "object"
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   },
+   "expected": [
+    [
+     "response_property_removed",
+     "/rate_limit"
+    ]
+   ],
+   "source": {
+    "repository": "https://github.com/github/rest-api-description",
+    "path": "descriptions/api.github.com/api.github.com.{2022-11-28,2026-03-10}.json",
+    "commits": [
+     "0029c0d4a6d330559abe0e45b22263bbe1c6b1a7"
+    ],
+    "license": "MIT",
+    "copyright": "Copyright (c) 2020 GitHub",
+    "modified": "Changed by the spakona project: a derived excerpt keeping only the selected route, response fields, title and server URL; all other content removed."
+   }
+  },
+  {
+   "provider": "twilio",
+   "code": "fetch('https://api.twilio.com/2010-04-01/Accounts.json');\n",
+   "before": {
+    "openapi": "3.0.1",
+    "info": {
+     "title": "Twilio - Api",
+     "version": "1.0.0"
+    },
+    "servers": [
+     {
+      "url": "https://api.twilio.com"
+     }
+    ],
+    "paths": {
+     "/2010-04-01/Accounts.json": {
+      "get": {
+       "responses": {
+        "200": {
+         "description": "OK"
+        }
+       }
+      }
+     }
+    }
+   },
+   "after": {
+    "openapi": "3.0.1",
+    "info": {
+     "title": "Twilio - Api",
+     "version": "1.0.0"
+    },
+    "servers": [
+     {
+      "url": "https://api.twilio.com"
+     }
+    ],
+    "paths": {
+     "/2010-04-01/Accounts.json": {
+      "get": {
+       "responses": {
+        "200": {
+         "description": "OK"
+        }
+       }
+      }
+     }
+    }
+   },
+   "expected": [],
+   "source": {
+    "repository": "https://github.com/twilio/twilio-oai",
+    "path": "spec/json/twilio_api_v2010.json",
+    "commits": [
+     "bb6288e9f540d2d63540bbaadf6b73fd262c2df3",
+     "5aa7f31977ce5812f7b7bc1f46a38555ebaa2888"
+    ],
+    "license": "MIT",
+    "copyright": "Copyright (C) 2023, Twilio, Inc.",
+    "modified": "Changed by the spakona project: a derived excerpt keeping only the selected route, response fields, title and server URL; all other content removed."
+   }
+  },
+  {
+   "provider": "mongodb-atlas",
+   "code": "fetch('https://cloud.mongodb.com/api/atlas/v2/groups/0123456789abcdef01234567/pipelines');\n",
+   "before": {
+    "openapi": "3.0.1",
+    "info": {
+     "title": "MongoDB Atlas Administration API",
+     "version": "2.0"
+    },
+    "servers": [
+     {
+      "url": "https://cloud.mongodb.com"
+     }
+    ],
+    "paths": {
+     "/api/atlas/v2/groups/{groupId}/pipelines": {
+      "get": {
+       "responses": {
+        "200": {
+         "description": "OK"
+        }
+       }
+      }
+     }
+    }
+   },
+   "after": {
+    "openapi": "3.0.1",
+    "info": {
+     "title": "MongoDB Atlas Administration API",
+     "version": "2.0"
+    },
+    "servers": [
+     {
+      "url": "https://cloud.mongodb.com"
+     }
+    ],
+    "paths": {}
+   },
+   "expected": [
+    [
+     "operation_removed",
+     "/api/atlas/v2/groups/{groupId}/pipelines"
+    ]
+   ],
+   "source": {
+    "repository": "https://github.com/mongodb/openapi",
+    "path": "openapi/v2.json",
+    "commits": [
+     "1eacf4fcfbe886a99925dd9fd4584422dec6cc67",
+     "497f756ff26480685f3a6e653aeafaf76450d5a1"
+    ],
+    "license": "Apache-2.0",
+    "copyright": "Not stated in the upstream licence file",
+    "modified": "Changed by the spakona project: a derived excerpt keeping only the selected route, response fields, title and server URL; all other content removed."
+   }
+  },
+  {
+   "provider": "cloudflare",
+   "code": "fetch('https://api.cloudflare.com/client/v4/accounts/abc123/v1/images');\n",
+   "before": {
+    "openapi": "3.0.3",
+    "info": {
+     "title": "Cloudflare API",
+     "version": "4.0.0"
+    },
+    "servers": [
+     {
+      "url": "https://api.cloudflare.com/client/v4"
+     }
+    ],
+    "paths": {
+     "/accounts/{accountId}/v1/images": {
+      "get": {
+       "responses": {
+        "200": {
+         "description": "OK"
+        }
+       }
+      }
+     }
+    }
+   },
+   "after": {
+    "openapi": "3.0.3",
+    "info": {
+     "title": "Cloudflare API",
+     "version": "4.0.0"
+    },
+    "servers": [
+     {
+      "url": "https://api.cloudflare.com/client/v4"
+     }
+    ],
+    "paths": {}
+   },
+   "expected": [
+    [
+     "operation_removed",
+     "/accounts/{accountId}/v1/images"
+    ]
+   ],
+   "source": {
+    "repository": "https://github.com/cloudflare/api-schemas",
+    "path": "openapi.json",
+    "commits": [
+     "b350eee5d8ba733b917fc43d51ebdc080b42d75e",
+     "6b0fb3cd63aca815f1667a8fa908114886867dc6"
+    ],
+    "license": "BSD-3-Clause",
+    "copyright": "Copyright (c) 2022, Cloudflare",
+    "modified": "Changed by the spakona project: a derived excerpt keeping only the selected route, response fields, title and server URL; all other content removed."
+   }
+  }
+ ]
+}
