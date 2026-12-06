@@ -150,6 +150,18 @@ What doesn't fail CI, though it's still listed in the report:
 
 The text report lists nested matches in their own "Held back, not gating" section, never under `BREAKING`, and ends with a `CI:` line. With `--json`, the report's `ci` block lists the finding ids that failed the run and the ids held back (`held_back`, counted in `nested_held_back`). Use `--json` in scripts; the text layout may change.
 
+### GitHub Action
+
+[getspakona/spakona-action](https://github.com/getspakona/spakona-action) runs `spakona check` in a GitHub workflow. Commit `.spakona/providers/` and `.spakona/baselines/` first (the provider needs a `latest_spec_url`, and a URL baseline must be pinned to a tag or commit), then add one step after checkout:
+
+```yaml
+      - uses: getspakona/spakona-action@v1
+        with:
+          baseline: stripe
+```
+
+Each run pulls the provider's current published OpenAPI document, writes the report to the job summary, annotates the lines it names, and fails the job with exit code 2 when a supported breaking change matches a call site, or 1 on an input or source error. The same rules as above decide what fails. Setup, inputs, outputs and a complete workflow: [spakona-action README](https://github.com/getspakona/spakona-action#readme).
+
 ## MCP server
 
 Run one MCP process per approved repository root. The host launches it over stdio:
