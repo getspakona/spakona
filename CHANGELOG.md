@@ -2,7 +2,7 @@
 
 All notable changes to spakona. Dates are release dates.
 
-## Unreleased
+## 0.1.2 (2026-12-08)
 
 ### MCP
 - The server no longer exits on malformed input: `initialize` with `null` params, an unexpected exception inside a tool, or any other internal error now gets a JSON-RPC answer (`isError` tool result or `-32603`) and the session continues. Details go to stderr.
@@ -10,6 +10,10 @@ All notable changes to spakona. Dates are release dates.
 - `initialize` returns `instructions`: the short init → baseline → check → explain workflow and the "potential, not confirmed" rule from AGENTS.md.
 - Write tools (`save_inventory`, `init_provider`, `save_baseline`) are annotated `destructiveHint: false` and `openWorldHint: false`, since they never overwrite or delete.
 - Tested against the official MCP Python SDK client (2.3.0): initialize, tools/list, ping, tool calls and tool errors.
+
+### Build
+- CI and release workflows moved to the Node 24 versions of the GitHub actions (checkout v5, setup-python v6, upload-artifact v6, download-artifact v7).
+- `Dockerfile` for running the MCP server in a container (used by Glama's automated checks): installs the pinned PyPI release and starts `spakona-mcp` with `/workspace` as the root.
 
 ## 0.1.1 (2026-12-08)
 
