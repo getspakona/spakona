@@ -8,7 +8,7 @@
 
 spakona is a local CLI and MCP server for TypeScript repositories. You give it two OpenAPI snapshots of an API your code uses, an older one and a newer one. It reports which breaking contract changes touch call sites it can find in your code, and it says plainly where it isn't sure.
 
-**Status:** v0.1.1, alpha. Source-available under the [Elastic License 2.0](LICENSE). It runs on your machine. When you run `check`, it pulls the provider's current published OpenAPI document (if you've told it where that lives); it does not watch providers in the background, prove runtime compatibility, or write migration code.
+**Status:** v0.1.2, alpha. Source-available under the [Elastic License 2.0](LICENSE). It runs on your machine. When you run `check`, it pulls the provider's current published OpenAPI document (if you've told it where that lives); it does not watch providers in the background, prove runtime compatibility, or write migration code.
 
 ## Quick start
 
