@@ -2,7 +2,7 @@
 
 **Before you bump your Stripe API version, see which of your TypeScript calls the change hits.**
 
-[spakona.dev](https://spakona.dev) · [PyPI](https://pypi.org/project/spakona/) · [GitHub Action](https://github.com/marketplace/actions/spakona-check)
+[spakona.dev](https://spakona.dev) · [PyPI](https://pypi.org/project/spakona/) · [GitHub Action](https://github.com/marketplace/actions/spakona-check) [![spakona MCP server](https://glama.ai/mcp/servers/getspakona/spakona/badges/score.svg)](https://glama.ai/mcp/servers/getspakona/spakona)
 
 > **Licence:** spakona is source-available under ELv2: free to use and self-host for any purpose, including commercial; you can't offer it as a hosted service. [Licence FAQ](#licence)
 
