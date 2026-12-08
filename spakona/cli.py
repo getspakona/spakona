@@ -14,6 +14,7 @@ from .core import SpakonaError, check_changes, explain_change, init_provider, li
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="spakona", description="Local API dependency inventory and OpenAPI change impact analysis")
     sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("mcp", help="Run the MCP server over stdio (same as spakona-mcp; see spakona mcp --help)", add_help=False)
     scan = sub.add_parser("scan", help="Inspect supported TypeScript usage")
     scan.add_argument("--repo", type=Path, default=Path.cwd())
     scan.add_argument("--text", action="store_true", help="Show a concise human-readable dependency list")
@@ -72,6 +73,11 @@ def _spec_arg(value: str | None) -> str | Path | None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["mcp"]:
+        # `spakona mcp` == `spakona-mcp`, so `uvx spakona mcp` works from the PyPI package name.
+        from .mcp import main as mcp_main
+        return mcp_main(argv[1:], prog="spakona mcp")
     args = build_parser().parse_args(argv)
     try:
         if args.command == "scan":

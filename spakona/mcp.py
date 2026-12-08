@@ -140,13 +140,30 @@ def _response(request: dict, root: Path) -> dict | None:
     return {"jsonrpc": "2.0", "id": ident, "result": result}
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="spakona-mcp")
-    parser.add_argument("--root", type=Path, required=True, help="Only repository whose files this MCP process may access")
-    args = parser.parse_args(argv)
-    root = args.root.resolve(strict=True)
+def resolve_root(value: Path | None) -> Path:
+    """The one directory this process may read and write.
+
+    Without --root, use the directory the host started the server in, but
+    never the filesystem root or the user's home folder: hosts that don't
+    start servers in the project (Claude Desktop, some global configs) would
+    otherwise expose far more than one repository.
+    """
+    root = (value if value is not None else Path.cwd()).resolve(strict=True)
     if not root.is_dir():
-        parser.error("--root must be a directory")
+        raise ValueError("--root must be a directory")
+    if value is None and (root == Path(root.anchor) or root == Path.home().resolve()):
+        raise ValueError(f"started in {root}, which is not a repository; pass --root /absolute/path/to/repository")
+    return root
+
+
+def main(argv: list[str] | None = None, prog: str = "spakona-mcp") -> int:
+    parser = argparse.ArgumentParser(prog=prog)
+    parser.add_argument("--root", type=Path, help="Only repository whose files this MCP process may access (default: the current directory)")
+    args = parser.parse_args(argv)
+    try:
+        root = resolve_root(args.root)
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
     for line in sys.stdin.buffer:
         try:
             if len(line) > 1024 * 1024:

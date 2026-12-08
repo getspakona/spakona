@@ -2,18 +2,20 @@
 
 **Before you bump your Stripe API version, see which of your TypeScript calls the change hits.**
 
+[spakona.dev](https://spakona.dev) · [PyPI](https://pypi.org/project/spakona/) · [GitHub Action](https://github.com/marketplace/actions/spakona-check)
+
 > **Licence:** spakona is source-available under ELv2: free to use and self-host for any purpose, including commercial; you can't offer it as a hosted service. [Licence FAQ](#licence)
 
 spakona is a local CLI and MCP server for TypeScript repositories. You give it two OpenAPI snapshots of an API your code uses, an older one and a newer one. It reports which breaking contract changes touch call sites it can find in your code, and it says plainly where it isn't sure.
 
-**Status:** v0.1.0, pre-release. Source-available under the [Elastic License 2.0](LICENSE). It runs on your machine. When you run `check`, it pulls the provider's current published OpenAPI document (if you've told it where that lives); it does not watch providers in the background, prove runtime compatibility, or write migration code.
+**Status:** v0.1.1, alpha. Source-available under the [Elastic License 2.0](LICENSE). It runs on your machine. When you run `check`, it pulls the provider's current published OpenAPI document (if you've told it where that lives); it does not watch providers in the background, prove runtime compatibility, or write migration code.
 
 ## Quick start
 
 Requirements: Python 3.11+ (PyYAML is installed as a dependency).
 
 ```bash
-python3 -m pip install -e .
+python3 -m pip install spakona
 spakona init --repo /path/to/repo --spec https://example.com/openapi.json --sdk-package example-sdk
 spakona scan --repo /path/to/repo --text
 spakona baseline --repo /path/to/repo --name orders --spec /path/to/old-openapi.yaml
@@ -164,22 +166,66 @@ Each run pulls the provider's current published OpenAPI document, writes the rep
 
 ## MCP server
 
-Run one MCP process per approved repository root. The host launches it over stdio:
+spakona ships a local MCP server, so a coding agent can scan the repository it's working in and check a provider's spec change without leaving the chat. It runs on your machine over stdio and sends none of your code anywhere. Each server process is confined to one repository root.
+
+The commands below use [`uvx`](https://docs.astral.sh/uv/), which fetches spakona and a suitable Python on first run. Without uv, run `pip install spakona` (Python 3.11+) and use `spakona-mcp` as the command instead of `uvx --from spakona spakona-mcp`.
+
+**Claude Code** (run in the repository):
+
+```bash
+claude mcp add spakona -- uvx --from spakona spakona-mcp --root "$PWD"
+```
+
+**Codex CLI** (run in the repository):
+
+```bash
+codex mcp add spakona -- uvx --from spakona spakona-mcp --root "$PWD"
+```
+
+**Cursor**: add to `.cursor/mcp.json` in the repository:
 
 ```json
 {
   "mcpServers": {
     "spakona": {
-      "command": "spakona-mcp",
-      "args": ["--root", "/absolute/path/to/repository"]
+      "command": "uvx",
+      "args": ["--from", "spakona", "spakona-mcp", "--root", "${workspaceFolder}"]
     }
   }
 }
 ```
 
-Tools: `list_providers`, `scan_dependencies`, `save_inventory`, `init_provider`, `save_baseline`, `check_changes`, `explain_change`. File paths given to the server are confined to `--root`; `https://` spec URLs are fetched under the same rules as the CLI. It writes only when `save_inventory`, `init_provider` or `save_baseline` is called. It cannot overwrite a provider definition or replace an existing baseline; use the CLI's `init --force` or `baseline --replace` (which archives the previous record first).
+**VS Code (Copilot agent mode)**: add to `.vscode/mcp.json`:
+
+```json
+{
+  "servers": {
+    "spakona": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["--from", "spakona", "spakona-mcp", "--root", "${workspaceFolder}"]
+    }
+  }
+}
+```
+
+**Claude Desktop, Windsurf and other hosts** that don't start servers inside your project: use the `mcpServers` block above with an absolute path in place of `${workspaceFolder}`. If the host can't find `uvx`, give its full path (`which uvx`).
+
+Then ask your agent:
+
+```text
+Use the spakona MCP server to check this repository against upstream API changes.
+Follow https://github.com/getspakona/spakona/blob/main/AGENTS.md: scan the repo,
+find the provider SDK and the API version the code is pinned to, ask me before
+saving a provider definition or baseline, then run check_changes and list only
+the findings that touch our code, with file and line. Don't edit code yet.
+```
+
+Tools: `list_providers`, `scan_dependencies`, `save_inventory`, `init_provider`, `save_baseline`, `check_changes`, `explain_change`. File paths given to the server are confined to `--root`; without `--root` it uses the directory the host starts it in, and refuses to start in your home folder or `/`. `https://` spec URLs are fetched under the same rules as the CLI. It writes only when `save_inventory`, `init_provider` or `save_baseline` is called. It cannot overwrite a provider definition or replace an existing baseline; use the CLI's `init --force` or `baseline --replace` (which archives the previous record first). `spakona mcp` is the same server as `spakona-mcp`.
 
 [`AGENTS.md`](AGENTS.md) tells a coding agent how to set spakona up in a repository and how to read its results.
+
+<!-- mcp-name: io.github.getspakona/spakona -->
 
 ## What the results mean
 
