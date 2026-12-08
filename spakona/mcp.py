@@ -5,12 +5,21 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import traceback
 from pathlib import Path
 
 from . import __version__
 from .core import SpakonaError, check_changes, explain_change, init_provider, list_providers, safe_path, save_baseline, save_inventory, scan_repository
 
 PROTOCOL_VERSION = "2025-11-25"
+INSTRUCTIONS = (
+    "spakona finds which TypeScript call sites in this repository an OpenAPI change may break. "
+    "Workflow: init_provider (from the provider's OpenAPI spec, with sdk_packages), then save_baseline "
+    "from the spec for the API version the code is pinned to (not today's spec), then check_changes, "
+    "then explain_change for a finding. Every finding is a potential break, never a confirmed one, and "
+    "no findings does not mean compatible. Don't create provider definitions or baselines the user "
+    "didn't ask for. Full guide: AGENTS.md in the spakona repository."
+)
 TOOLS = [
     {
         "name": "list_providers",
@@ -28,19 +37,19 @@ TOOLS = [
         "name": "save_inventory",
         "description": "Confirm an inspected repository scan by its scan ID and save it locally. Rejects a changed scan.",
         "inputSchema": {"type": "object", "properties": {"scan_id": {"type": "string"}}, "required": ["scan_id"], "additionalProperties": False},
-        "annotations": {"readOnlyHint": False},
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     },
     {
         "name": "init_provider",
         "description": "Create .spakona/providers/<id>.json from an OpenAPI file (path inside the repository) or https:// URL: hosts from the spec's servers, SDK package names as given. Never overwrites an existing definition. Optionally saves the spec as a baseline.",
         "inputSchema": {"type": "object", "properties": {"spec": {"type": "string"}, "id": {"type": "string"}, "name": {"type": "string"}, "sdk_packages": {"type": "array", "items": {"type": "string"}}, "latest_spec_url": {"type": "string"}, "baseline": {"type": "string"}}, "required": ["spec"], "additionalProperties": False},
-        "annotations": {"readOnlyHint": False},
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     },
     {
         "name": "save_baseline",
         "description": "Save a user-supplied OpenAPI 3.x file as a new local named baseline. Existing baselines cannot be replaced through MCP.",
         "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "spec": {"type": "string", "description": "Path relative to the configured repository"}}, "required": ["name", "spec"], "additionalProperties": False},
-        "annotations": {"readOnlyHint": False},
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     },
     {
         "name": "check_changes",
@@ -118,23 +127,30 @@ def _response(request: dict, root: Path) -> dict | None:
     method = request["method"]
     if ident is None:
         return None  # Notifications have no reply.
+    params = request.get("params", {})
+    if params is None:
+        params = {}
+    if not isinstance(params, dict):
+        return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32602, "message": "params must be an object"}}
     if method == "initialize":
-        requested = request.get("params", {}).get("protocolVersion")
+        requested = params.get("protocolVersion")
         version = requested if requested in {"2025-11-25", "2025-06-18", "2025-03-26"} else PROTOCOL_VERSION
-        result = {"protocolVersion": version, "capabilities": {"tools": {}}, "serverInfo": {"name": "spakona", "version": __version__}}
+        result = {"protocolVersion": version, "capabilities": {"tools": {}}, "serverInfo": {"name": "spakona", "version": __version__}, "instructions": INSTRUCTIONS}
     elif method == "ping":
         result = {}
     elif method == "tools/list":
         result = {"tools": TOOLS}
     elif method == "tools/call":
-        params = request.get("params")
-        if not isinstance(params, dict) or not isinstance(params.get("name"), str) or not isinstance(params.get("arguments", {}), dict):
+        if not isinstance(params.get("name"), str) or not isinstance(params.get("arguments", {}), dict):
             return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32602, "message": "Invalid tool call"}}
         try:
             output = _tool(root, params["name"], params.get("arguments", {}))
             result = {"content": [{"type": "text", "text": json.dumps(output, ensure_ascii=False)}], "structuredContent": output, "isError": False}
         except (SpakonaError, FileNotFoundError, PermissionError) as exc:
             result = {"content": [{"type": "text", "text": json.dumps({"code": getattr(exc, "code", "invalid_path"), "message": str(exc)})}], "isError": True}
+        except Exception as exc:  # An unexpected failure in one tool call must not end the session.
+            traceback.print_exc(file=sys.stderr)
+            result = {"content": [{"type": "text", "text": json.dumps({"code": "internal_error", "message": f"{type(exc).__name__}: {exc}"})}], "isError": True}
     else:
         return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32601, "message": "Method not found"}}
     return {"jsonrpc": "2.0", "id": ident, "result": result}
@@ -165,15 +181,25 @@ def main(argv: list[str] | None = None, prog: str = "spakona-mcp") -> int:
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     for line in sys.stdin.buffer:
+        if not line.strip():
+            continue  # Tolerate blank lines between messages.
         try:
             if len(line) > 1024 * 1024:
                 raise ValueError("MCP message exceeds 1 MiB")
             request = json.loads(line)
-            if not isinstance(request, dict):
-                raise ValueError("MCP message must be an object")
-            reply = _response(request, root)
         except (ValueError, UnicodeDecodeError):
             reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+        else:
+            if not isinstance(request, dict):
+                # JSON-RPC batches were removed from MCP in 2025-06-18.
+                reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request: send one JSON-RPC object per line"}}
+            else:
+                try:
+                    reply = _response(request, root)
+                except Exception:  # Last resort: answer the request instead of crashing the server.
+                    traceback.print_exc(file=sys.stderr)
+                    ident = request.get("id")
+                    reply = None if ident is None else {"jsonrpc": "2.0", "id": ident, "error": {"code": -32603, "message": "Internal error"}}
         if reply is not None:
             sys.stdout.write(json.dumps(reply, ensure_ascii=False, separators=(",", ":")) + "\n")
             sys.stdout.flush()

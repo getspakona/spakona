@@ -2,6 +2,15 @@
 
 All notable changes to spakona. Dates are release dates.
 
+## Unreleased
+
+### MCP
+- The server no longer exits on malformed input: `initialize` with `null` params, an unexpected exception inside a tool, or any other internal error now gets a JSON-RPC answer (`isError` tool result or `-32603`) and the session continues. Details go to stderr.
+- Blank lines between messages are ignored; a JSON array (batch, removed from MCP in 2025-06-18) gets `-32600 Invalid Request` instead of a parse error; non-object `params` gets `-32602`.
+- `initialize` returns `instructions`: the short init → baseline → check → explain workflow and the "potential, not confirmed" rule from AGENTS.md.
+- Write tools (`save_inventory`, `init_provider`, `save_baseline`) are annotated `destructiveHint: false` and `openWorldHint: false`, since they never overwrite or delete.
+- Tested against the official MCP Python SDK client (2.3.0): initialize, tools/list, ping, tool calls and tool errors.
+
 ## 0.1.1 (2026-12-08)
 
 ### MCP
