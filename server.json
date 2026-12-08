@@ -1,0 +1,36 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.getspakona/spakona",
+  "title": "spakona",
+  "description": "Find which TypeScript call sites an OpenAPI change breaks. Local, read-only scan; Stripe SDK aware.",
+  "repository": {
+    "url": "https://github.com/getspakona/spakona",
+    "source": "github"
+  },
+  "websiteUrl": "https://spakona.dev",
+  "version": "0.1.1",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "spakona",
+      "version": "0.1.1",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        },
+        {
+          "type": "named",
+          "name": "--root",
+          "description": "Repository the server may read and write. Defaults to the directory the host starts it in.",
+          "format": "filepath",
+          "isRequired": false
+        }
+      ]
+    }
+  ]
+}

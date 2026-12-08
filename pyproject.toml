@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "spakona"
-version = "0.1.0"
+version = "0.1.1"
 description = "Local API dependency inventory and OpenAPI change impact analysis for TypeScript repositories"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -25,7 +25,7 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://getspakona.dev"
+Homepage = "https://spakona.dev"
 Repository = "https://github.com/getspakona/spakona"
 
 [project.scripts]

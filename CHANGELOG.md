@@ -2,6 +2,17 @@
 
 All notable changes to spakona. Dates are release dates.
 
+## 0.1.1 (2026-12-08)
+
+### MCP
+- `spakona mcp` runs the MCP server (same as `spakona-mcp`), so `uvx spakona mcp` works from the package name.
+- `--root` is optional: without it the server uses the directory the host starts it in, and refuses to start in the home folder or the filesystem root.
+- README: per-agent setup (Claude Code, Codex, Cursor, VS Code, Claude Desktop) and the MCP Registry name `io.github.getspakona/spakona`.
+- `server.json` for the official MCP Registry.
+
+### Package
+- Homepage link now points to https://spakona.dev (the old getspakona.dev address doesn't resolve).
+
 ## 0.1.0 (2026-12-05)
 
 First public release.
