@@ -146,6 +146,7 @@ class StripeBasilCase(unittest.TestCase):
         self.assertEqual(by_detail["Response property pending_update.billing_thresholds removed"], "endpoint_match_field_not_read")
 
     def test_untracked_field_use_stays_conservative_and_says_so(self):
+        (self.root / "view.ts").write_text("export const end = (s: any) => s.current_period_end;\n")
         code, text = self.check(fn(f"const res = await fetch('{URL}');\nreturn res.json();"), "--fail-on-match")
         self.assertEqual(code, 2)
         self.assertIn("field use unknown: parsed body is passed on or returned, flagged to be safe", text)

@@ -6,16 +6,19 @@ skipped or left unresolved, and says outright when no call to the provider was s
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 
 QUIET = ("endpoint_match_field_not_read",)
+NOT_NAMED = "endpoint_match_field_not_named"
 SEVERITY_LABEL = {"potential_breaking": "BREAKING", "deprecation": "DEPRECATED", "additive": "ADDITIVE"}
 SEVERITY_ORDER = {"potential_breaking": 0, "deprecation": 1, "additive": 2}
 UNRESOLVED_LABEL = {"templated_http_url": ("templated URL", None), "possible_dynamic_http_call": ("file with dynamic fetch/axios", "files with dynamic fetch/axios"),
                     "unreadable_or_oversized": ("unreadable or oversized file", None)}
 MAX_REFS = 5
-FIELD_RULES = ("response_property_", "nested_response_property_", "response_enum_value_added")
+FIELD_RULES = ("response_property_", "nested_response_property_", "response_enum_value_added", "object_property_")
 USE_REASON = {"not_bound": "result isn't assigned to a variable", "response_passed_on": "response is passed on or returned",
+              "passed_on": "result is passed on, stored or returned", "reassigned": "variable is reassigned", "spread": "result is spread",
               "body_not_json": "body isn't read with .json()", "body_passed_on": "parsed body is passed on or returned",
               "scope_too_long": "function too long to follow", "promise_chain": ".then() chains aren't followed"}
 
@@ -61,7 +64,14 @@ def render_check(result: dict) -> str:
     unmatched = [f for f in findings if not f["references"]]
     total = len(findings)
 
-    held_note = (f" {_plural(len(held_findings), 'nested change')} on endpoints you call {'is' if len(held_findings) == 1 else 'are'} held back, not gating (below)."
+    held_nested = [f for f in held_findings if f["applicability"] != NOT_NAMED]
+    held_unnamed = [f for f in held_findings if f["applicability"] == NOT_NAMED]
+    held_parts = []
+    if held_nested:
+        held_parts.append(f"{_plural(len(held_nested), 'nested change')}")
+    if held_unnamed:
+        held_parts.append(f"{_plural(len(held_unnamed), 'removed field')} no code here names")
+    held_note = (f" {' and '.join(held_parts)} on endpoints you call {'is' if len(held_findings) == 1 else 'are'} held back, not gating (below)."
                  if held_findings else "")
     if not calls:
         lines.append(f"  {who()} recognised, so this result says nothing about your code.")
@@ -88,10 +98,17 @@ def render_check(result: dict) -> str:
         lines.extend(_finding_lines(f, SEVERITY_LABEL.get(f["severity"], f["severity"]), baseline.get("name")))
     if matched:
         lines.append("")
-    if held_findings:
+    if held_unnamed:
+        lines.append("Held back, not gating: removed fields on results your code passes on whole (stores, returns or hands to")
+        lines.append("another function), where no code in this repo names the field. Code outside the repo, or code that walks")
+        lines.append("an object's keys, could still read it. --fail-on-unnamed makes them gate CI.")
+        for f in sorted(held_unnamed, key=_order):
+            lines.extend(_finding_lines(f, "NOT NAMED", baseline.get("name")))
+        lines.append("")
+    if held_nested:
         lines.append("Held back, not gating: nested changes on endpoints you call. Spakona tracks which top-level fields")
         lines.append("you read, not nested ones, so it can't tell whether these affect you. --fail-on-nested makes them gate CI.")
-        for f in sorted(held_findings, key=_order):
+        for f in sorted(held_nested, key=_order):
             lines.extend(_finding_lines(f, "NESTED", baseline.get("name")))
         lines.append("")
 
@@ -102,7 +119,12 @@ def render_check(result: dict) -> str:
     scanned = f"{_plural(inventory.get('files_scanned', 0), 'TypeScript file')} · {who(len(calls))} recognised{split}"
     if sdk.get("unmapped"):
         scanned += f" · {_plural(sdk['unmapped'], 'SDK call')} not mapped to an endpoint"
+    typed = sum(ref.get("kind") == "sdk_typed_value" for ref in (inventory.get("references") or []))
+    if typed:
+        scanned += f" · {_plural(typed, 'Stripe-typed value')} (webhook payloads, objects passed around)"
     lines.append(f"Scanned   {scanned}")
+    if sdk.get("hint"):
+        lines.append(f"{'':10}{sdk['hint']}")
     excluded = inventory.get("excluded_dirs") or []
     if excluded:
         shown = ", ".join(f"{d['path']}/ ({_plural(d['typescript_files'], '.ts file')})" for d in excluded[:4])
@@ -141,7 +163,12 @@ def render_check(result: dict) -> str:
         if ci.get("failing"):
             lines.append(f"CI: failing on {_plural(len(ci['failing']), 'finding')} ({', '.join('--' + f for f in ci['flags'])}).")
         else:
-            held = f"; {ci['nested_held_back']} nested held back, listed above (--fail-on-nested)" if ci.get("nested_held_back") else ""
+            notes = []
+            if ci.get("nested_held_back"):
+                notes.append(f"{ci['nested_held_back']} nested held back, listed above (--fail-on-nested)")
+            if ci.get("unnamed_held_back"):
+                notes.append(f"{ci['unnamed_held_back']} unnamed held back, listed above (--fail-on-unnamed)")
+            held = "".join("; " + n for n in notes)
             lines.append(f"CI: passing ({', '.join('--' + f for f in ci['flags'])}){held}.")
     return "\n".join(lines).rstrip() + "\n"
 
@@ -151,19 +178,35 @@ def _order(f: dict) -> tuple:
 
 
 def _held_back(result: dict, matched: list[dict]) -> set[str]:
-    """Matched nested findings: they never gate CI unless --fail-on-nested, so they never sit under BREAKING either."""
+    """Matched nested findings, and removed fields no code names on passed-on results: they never gate CI
+    unless --fail-on-nested / --fail-on-unnamed, so they never sit under BREAKING either."""
     ci = result.get("ci") or {}
-    if "fail-on-nested" in ci.get("flags", []):
-        return set()
-    return {f["id"] for f in matched if f["rule"].startswith("nested_")} | set(ci.get("held_back", []))
+    flags = ci.get("flags", [])
+    held = set(ci.get("held_back", []))
+    if "fail-on-nested" not in flags:
+        held |= {f["id"] for f in matched if f["rule"].startswith("nested_")}
+    if "fail-on-unnamed" not in flags:
+        held |= {f["id"] for f in matched if f["applicability"] == NOT_NAMED}
+    return held
 
 
-def _use_note(ref: dict, field_level: bool) -> str:
-    reads = ", ".join(ref.get("response_fields", [])[:4])
+def _use_note(ref: dict, field_level: bool, held_unnamed: bool = False, field: str | None = None) -> str:
+    fields = ref.get("response_fields", [])
+    if field in fields:
+        fields = [field] + [f for f in fields if f != field]  # the field this finding is about comes first
+    reads = ", ".join(fields[:4]) + (f" +{len(fields) - 4} more" if len(fields) > 4 else "")
+    typed = f"Stripe.{ref['sdk_type']} value " if ref.get("kind") == "sdk_typed_value" else ""
     if not field_level or ref.get("result_use") != "unknown":
-        return f" (reads {reads})" if reads else ""
+        return f" ({typed}reads {reads})" if reads else ""
     why = USE_REASON.get(ref.get("result_use_reason"), "result isn't only read field by field")
+    if held_unnamed:
+        return f" ({'reads ' + reads + '; ' if reads else ''}{why})"
     return f" ({'reads ' + reads + '; ' if reads else ''}field use unknown: {why}, flagged to be safe)"
+
+
+def _finding_field(f: dict) -> str | None:
+    match = re.match(r"(?:Response property|Property) ([\w$]+)", f.get("detail", ""))
+    return match.group(1) if match else None
 
 
 def _finding_lines(f: dict, label: str, baseline_name: str | None) -> list[str]:
@@ -171,7 +214,7 @@ def _finding_lines(f: dict, label: str, baseline_name: str | None) -> list[str]:
     field_level = f["rule"].startswith(FIELD_RULES) or f["rule"] == "response_property_became_nullable"
     refs = f["references"]
     for ref in refs[:MAX_REFS]:
-        lines.append(f"{'':11}{ref['file']}:{ref['line']}{_use_note(ref, field_level)}")
+        lines.append(f"{'':11}{ref['file']}:{ref['line']}{_use_note(ref, field_level, f['applicability'] == NOT_NAMED, _finding_field(f))}")
     if len(refs) > MAX_REFS:
         lines.append(f"{'':11}+{len(refs) - MAX_REFS} more")
     lines.append(f"{'':11}→ spakona explain --name {baseline_name} --finding-id {f['id']}")

@@ -18,7 +18,7 @@ import yaml
 from . import __version__
 from .fetch import FetchError, fetch_spec
 from .http_flow import literal_result_use
-from .stripe_sdk import ModuleIndex, StripeResolver, sdk_operations
+from .stripe_sdk import ModuleIndex, StripeResolver, sdk_operations, sdk_types
 
 # 32 MiB fits large provider-published specs; revisit if a real spec exceeds it.
 MAX_SPEC_BYTES = 32 * 1024 * 1024
@@ -701,7 +701,11 @@ def _resolve_sdk_references(inventory: dict, operations: dict[str, tuple[str, st
             else:
                 unmapped += 1
         references.append(ref)
-    return {**inventory, "references": references}, {"mapped": mapped, "unmapped": unmapped, "spec_sdk_operations": len(operations)}
+    coverage = {"mapped": mapped, "unmapped": unmapped, "spec_sdk_operations": len(operations)}
+    if unmapped and not operations:
+        coverage["hint"] = ("Neither spec carries Stripe's SDK metadata (x-stripeOperations), so SDK calls can't be mapped to endpoints. "
+                            "Use Stripe's openapi/spec3.sdk.json, not spec3.json, for the baseline and the latest spec.")
+    return {**inventory, "references": references}, coverage
 
 
 def _path_matches(template: str, actual: str) -> bool:
@@ -773,6 +777,39 @@ def _nested_and_additive(add, method: str, path: str, baseline: dict, latest: di
             added = sorted(json.loads(v) for v in new_enum - old_enum)
             shown = ", ".join(str(v) for v in added[:5]) + ("…" if len(added) > 5 else "")
             add(method, path, "response_enum_value_added", f"Response property {item} has {len(added)} new value(s): {shown}", top(item), severity="additive", nested=nested)
+
+
+def _typed_value_findings(findings: list[dict], baseline: dict, latest: dict, inventory: dict, baseline_hash: str, latest_hash: str) -> None:
+    """Removed properties read on values typed as a Stripe object (webhook payloads, objects passed between functions)."""
+    refs = [r for r in inventory.get("references", []) if r.get("kind") == "sdk_typed_value"]
+    if not refs:
+        return
+    types = sdk_types(latest)
+    for name, key in sdk_types(baseline).items():
+        types.setdefault(name, key)
+    old_schemas = (baseline.get("components") or {}).get("schemas") or {}
+    new_schemas = (latest.get("components") or {}).get("schemas") or {}
+    by_field: dict[tuple[str, str, str], list[dict]] = {}
+    for ref in refs:
+        key = types.get(ref.get("sdk_type", ""))
+        if not key or key not in old_schemas or key not in new_schemas:
+            continue
+        old_props = _schema_properties(baseline, old_schemas[key])
+        new_props = _schema_properties(latest, new_schemas[key])
+        if old_props == OPEN or new_props == OPEN:
+            continue
+        for field in ref.get("response_fields", []):
+            if field in old_props and field not in new_props:
+                by_field.setdefault((ref["sdk_type"], key, field), []).append(ref)
+    for (type_name, key, field), matched in sorted(by_field.items()):
+        detail = f"Property {field} removed from {key}"
+        digest = _digest(f"{baseline_hash}:{latest_hash}:TYPE:Stripe.{type_name}:object_property_removed:{detail}".encode())[:16]
+        findings.append({
+            "id": digest, "method": "TYPE", "path": f"Stripe.{type_name}", "rule": "object_property_removed",
+            "detail": detail, "severity": "potential_breaking", "evidence": "contract_detected",
+            "applicability": "inferred_field_use_version_unknown", "references": sorted(matched, key=lambda r: (r["file"], r["line"])),
+            "verification": "not_run", "baseline_sha256": baseline_hash, "latest_sha256": latest_hash,
+        })
 
 
 def compare_specs(baseline: dict, latest: dict, inventory: dict, baseline_hash: str, latest_hash: str, *, include_existing_deprecations: bool = False, include_unread_additive: bool = False) -> dict:
@@ -853,6 +890,7 @@ def compare_specs(baseline: dict, latest: dict, inventory: dict, baseline_hash: 
             state = newly(_resolve(baseline, old_props[name]).get("deprecated") is True, _resolve(latest, new_props[name]).get("deprecated") is True)
             if state:
                 add(method, path, "response_property_deprecated", f"Response property {name} is {'newly ' if state == 'newly' else ''}marked deprecated", name, severity="deprecation")
+    _typed_value_findings(findings, baseline, latest, inventory, baseline_hash, latest_hash)
     unread_additive = [f for f in findings if f["severity"] == "additive" and not f["applicability"].startswith("inferred_field_use")]
     if not include_unread_additive:
         # Providers add enum values and nullability constantly; they only matter where code reads the field.
@@ -863,7 +901,7 @@ def compare_specs(baseline: dict, latest: dict, inventory: dict, baseline_hash: 
         "status": "changes_detected" if any(f["severity"] == "potential_breaking" for f in findings) else ("deprecations_detected" if any(f["severity"] == "deprecation" for f in findings) else ("additive_changes_detected" if findings else "no_supported_breaking_changes_detected")),
         "summary": _summary(findings),
         "source": {"baseline_sha256": baseline_hash, "latest_sha256": latest_hash, "server_hosts": sorted(server_paths)},
-        "coverage": {"inventory": inventory.get("coverage", "unknown"), "rules": ["operation removed", "required parameter added", "required request property added", "response property removed", "response property type changed", "nested response property removed", "nested response property type changed"], "additive_rules": ["response enum value added", "response property became nullable"], "additive_reported": "all" if include_unread_additive else "only where code reads the field", "additive_hidden": 0 if include_unread_additive else len(unread_additive), "nested_depth": MAX_NESTED_DEPTH, "deprecation_rules": ["operation deprecated", "parameter deprecated", "request property deprecated", "response property deprecated"], "include_existing_deprecations": include_existing_deprecations, "sdk_calls": sdk_coverage, "limits": ["OpenAPI 3.x with internal JSON Pointer $ref only", "JSON response properties to 3 levels below the top", "simple local fetch/axios field flow is inferred, not proven", "no behavioral or runtime verification", "API version applicability is not evaluated"]},
+        "coverage": {"inventory": inventory.get("coverage", "unknown"), "rules": ["operation removed", "required parameter added", "required request property added", "response property removed", "response property type changed", "nested response property removed", "nested response property type changed", "object property removed (Stripe-typed values)"], "additive_rules": ["response enum value added", "response property became nullable"], "additive_reported": "all" if include_unread_additive else "only where code reads the field", "additive_hidden": 0 if include_unread_additive else len(unread_additive), "nested_depth": MAX_NESTED_DEPTH, "deprecation_rules": ["operation deprecated", "parameter deprecated", "request property deprecated", "response property deprecated"], "include_existing_deprecations": include_existing_deprecations, "sdk_calls": sdk_coverage, "limits": ["OpenAPI 3.x with internal JSON Pointer $ref only", "JSON response properties to 3 levels below the top", "simple local fetch/axios field flow is inferred, not proven", "no behavioral or runtime verification", "API version applicability is not evaluated"]},
         "findings": findings,
     }
 
@@ -1099,6 +1137,70 @@ def init_provider(root: Path, spec: str | Path, *, provider_id: str | None = Non
     return result
 
 
+# Files searched for a removed field's name before a passed-on result is held back. TS/JS is matched as
+# code (property access, quoted key, object key); other code and template files by plain word.
+NAME_CODE_SUFFIXES = SOURCE_SUFFIXES | {".js", ".jsx", ".mjs", ".cjs"}
+NAME_WORD_SUFFIXES = {".vue", ".svelte", ".astro", ".html", ".hbs", ".ejs", ".liquid", ".erb", ".sql", ".prisma", ".graphql", ".gql",
+                      ".py", ".rb", ".go", ".php", ".java", ".kt", ".cs", ".rs", ".ex", ".exs"}
+NOT_NAMED = "endpoint_match_field_not_named"
+
+
+def _named_fields(root: Path, names: set[str]) -> set[str]:
+    """Which of these field names appear anywhere in the repository's code (comments excluded for TS/JS)."""
+    if not names:
+        return set()
+    alternatives = "|".join(sorted(map(re.escape, names), key=len, reverse=True))
+    code = re.compile(rf"\.\s*({alternatives})(?![\w$])|['\"`]({alternatives})['\"`]|[{{,]\s*({alternatives})\s*(?=[,}}:=(])")
+    word = re.compile(rf"(?<![\w$])({alternatives})(?![\w$])")
+    found: set[str] = set()
+    for directory, dirs, files in os.walk(root, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if d not in EXCLUDED and not (Path(directory) / d).is_symlink())
+        for filename in files:
+            path = Path(directory) / filename
+            suffix = path.suffix
+            if (suffix not in NAME_CODE_SUFFIXES and suffix not in NAME_WORD_SUFFIXES) or path.is_symlink():
+                continue
+            try:
+                text = _read_bounded(path, MAX_SPEC_BYTES).decode("utf-8", errors="replace")
+            except (SpakonaError, OSError):
+                return set(names)  # can't read it, so can't rule anything out
+            pattern = code if suffix in NAME_CODE_SUFFIXES else word
+            if suffix in NAME_CODE_SUFFIXES and len(text) <= MAX_SOURCE_BYTES:
+                text = _without_comments(text)
+            elif suffix in NAME_CODE_SUFFIXES:
+                pattern = word  # too big to strip comments cheaply: match any mention
+            for match in pattern.finditer(text):
+                found.add(next(g for g in match.groups() if g))
+            if found >= names:
+                return found
+    return found
+
+
+def hold_back_unnamed(result: dict, repo: Path) -> None:
+    """Hold back field findings whose only matches pass the result on, when no code names the field.
+
+    A result that is stored, returned or handed to another function can still be read later, but
+    only by code that names the field (sub.discount, sub["discount"], { discount }). When nothing in
+    the repository names it, the finding is held back (listed, not gating) instead of gating CI.
+    Reads by name from code outside the repository, or by key iteration, are not seen.
+    """
+    candidates = [f for f in result["findings"]
+                  if f["severity"] == "potential_breaking" and f["rule"] in {"response_property_removed", "response_property_type_changed"}
+                  and f["references"] and f["applicability"] in {"endpoint_match_version_unknown", "endpoint_match_method_and_version_unknown"}]
+    names = {_field_of(f) for f in candidates} - {None}
+    named = _named_fields(repo, names)
+    for finding in candidates:
+        field = _field_of(finding)
+        if field and field not in named:
+            finding["applicability"] = NOT_NAMED
+    result.setdefault("coverage", {})["unnamed_field_check"] = "TS/JS and template/SQL/server files in the repository; code outside it and key iteration are not seen"
+
+
+def _field_of(finding: dict) -> str | None:
+    match = re.match(r"Response property ([\w$]+) (?:removed|type changed)", finding["detail"])
+    return match.group(1) if match else None
+
+
 def check_changes(root: Path, name: str, latest: str | Path | None = None, *, provider: str | None = None, offline: bool = False, repo: Path | None = None, include_existing_deprecations: bool = False, include_unread_additive: bool = False) -> dict:
     target = baseline_path(root, name)
     try:
@@ -1122,6 +1224,7 @@ def check_changes(root: Path, name: str, latest: str | Path | None = None, *, pr
         except (json.JSONDecodeError, AttributeError):
             inventory["confirmation"] = "invalid_saved_inventory"
     result = compare_specs(baseline_spec, latest_spec, inventory, record["source_sha256"], latest_hash, include_existing_deprecations=include_existing_deprecations, include_unread_additive=include_unread_additive)
+    hold_back_unnamed(result, (repo or root).resolve(strict=True))
     result.update({"baseline": {"name": name, "created_at": record.get("created_at"), "source": record.get("source"), "provider": record.get("provider")},
                    "latest": {**latest_info, "info_version": (latest_spec.get("info") or {}).get("version"), "observed_at": _utc_now()}, "inventory": inventory})
     return result
@@ -1141,6 +1244,7 @@ MIGRATION_GUIDANCE = {
     "parameter_deprecated": "Stop sending this parameter, or confirm the provider's replacement, before it is removed.",
     "request_property_deprecated": "Stop sending this request property, or confirm the provider's replacement, before it is removed.",
     "response_property_deprecated": "Stop relying on this response property; find the provider's replacement field before it is removed.",
+    "object_property_removed": "Find where this typed object comes from (an API response, or a webhook event's data.object) and follow the provider's replacement field. Webhook payloads use the API version set on the webhook endpoint, not the SDK's apiVersion, so they can change on a different schedule.",
 }
 
 

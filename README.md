@@ -8,7 +8,7 @@
 
 spakona is a local CLI and MCP server for TypeScript repositories. You give it two OpenAPI snapshots of an API your code uses, an older one and a newer one. It reports which breaking contract changes touch call sites it can find in your code, and it says plainly where it isn't sure.
 
-**Status:** v0.1.2, alpha. Source-available under the [Elastic License 2.0](LICENSE). It runs on your machine. When you run `check`, it pulls the provider's current published OpenAPI document (if you've told it where that lives); it does not watch providers in the background, prove runtime compatibility, or write migration code.
+**Status:** v0.1.3, alpha. Source-available under the [Elastic License 2.0](LICENSE). It runs on your machine. When you run `check`, it pulls the provider's current published OpenAPI document (if you've told it where that lives); it does not watch providers in the background, prove runtime compatibility, or write migration code.
 
 ## Quick start
 
@@ -149,8 +149,9 @@ What doesn't fail CI, though it's still listed in the report:
 
 - findings labelled `endpoint_match_field_not_read`;
 - nested findings (`a.b[].c`), unless you add `--fail-on-nested`. spakona tracks which top-level fields your code reads, not nested ones, so a nested match only says you call the endpoint.
+- findings labelled `endpoint_match_field_not_named`, unless you add `--fail-on-unnamed`: the call's result is passed on whole (returned, stored, handed to another function), and no code in the repository names the removed field.
 
-The text report lists nested matches in their own "Held back, not gating" section, never under `BREAKING`, and ends with a `CI:` line. With `--json`, the report's `ci` block lists the finding ids that failed the run and the ids held back (`held_back`, counted in `nested_held_back`). Use `--json` in scripts; the text layout may change.
+The text report lists these in their own "Held back, not gating" sections, never under `BREAKING`, and ends with a `CI:` line. With `--json`, the report's `ci` block lists the finding ids that failed the run and the ids held back (`held_back`, counted in `nested_held_back` and `unnamed_held_back`). Use `--json` in scripts; the text layout may change.
 
 ### GitHub Action
 
@@ -237,7 +238,9 @@ Deprecation rules flag what is about to change: an operation, parameter, request
 
 - `inferred_field_use_version_unknown`: the code reads the changed field from the call's result (a Stripe SDK call, a literal `fetch` followed by a local `response.json()`, or a literal `axios` call's `data`). The data flow and your deployed API version still need review.
 - `endpoint_match_version_unknown`: the changed endpoint matches a call site, but use of the changed field and the API version are unverified.
-- `endpoint_match_field_not_read`: the changed endpoint matches, but every matching call's result is assigned and read only through fields spakona can list, and the changed field isn't one of them. This works for Stripe SDK calls and literal `fetch`/`axios` calls. These don't trip `--fail-on-match`. If a result is returned, passed to another function, spread or reassigned, spakona can't tell, and the finding stays `endpoint_match_version_unknown`; the reference's `result_use` is then `unknown` (with `result_use_reason` for fetch/axios), and the text report marks the call "field use unknown, flagged to be safe".
+- `endpoint_match_field_not_read`: the changed endpoint matches, but every matching call's result is assigned and read only through fields spakona can list, and the changed field isn't one of them. This works for Stripe SDK calls and literal `fetch`/`axios` calls. These don't trip `--fail-on-match`. A call whose result is thrown away (`await stripe.subscriptions.update(...);`) reads nothing, and checks like `if (!sub)` or `typeof sub` aren't reads. If a result is returned, passed to another function, spread or reassigned, spakona can't tell, and the finding stays `endpoint_match_version_unknown`; the reference's `result_use` is then `unknown` with a `result_use_reason`, and the text report marks the call "field use unknown, flagged to be safe".
+- `endpoint_match_field_not_named`: as above, a matching call's result is passed on whole, but no code in the repository names the removed field: not as `x.field`, `x["field"]` or `{ field }` in TypeScript/JavaScript (comments excluded), and not as a word in template, SQL, Prisma, GraphQL or server-language files. Code outside the repository (another service, a separate frontend) or code that walks an object's keys could still read it, so these are listed under "Held back" and fail CI only with `--fail-on-unnamed`.
+- Stripe-typed values: a value typed as a Stripe object (`event.data.object as Stripe.Invoice`, a parameter `sub: Stripe.Subscription`, an array `Stripe.Subscription[]` read through `.filter`/`.map`/`for…of`) is matched by type, not endpoint. Reading a property the newer spec removes from that object is a finding with method `TYPE` and path `Stripe.Invoice`, rule `object_property_removed`, applicability `inferred_field_use_version_unknown`. This is how webhook payload reads are seen. Webhook payloads use the API version set on the webhook endpoint in Stripe, not the SDK's `apiVersion`.
 - `endpoint_match_method_and_version_unknown`: a literal URL matches, but the HTTP method wasn't resolved.
 - `not_matched_in_supported_scan`: no supported call matched, and the scan found nothing it couldn't read. This doesn't prove the API is unused.
 - `unknown`: the spec hosts or the scan coverage aren't enough to decide.
@@ -252,7 +255,8 @@ Deprecation rules flag what is about to change: an operation, parameter, request
 - Response properties are compared to three levels below the top, through `$ref`, `allOf`, `anyOf` and `oneOf`, stopping at reference cycles. A property counts as removed only when no variant of the new response has it; if a variant can't be listed (a free-form object), removals under it aren't reported. When every property under one parent disappears, or more than three siblings do, that's one finding, not one per property.
 - Becoming nullable is an additive change, not a type change. Narrowing `number` to `integer` isn't reported. An id that becomes expandable to an object (marked with `x-expansionResources`, as Stripe does) isn't reported as a type change, because the object only comes back when you ask for it.
 - Behaviour and runtime responses are not checked.
-- API version applicability isn't evaluated.
+- API version applicability isn't evaluated. A monorepo with services pinned to different Stripe versions is compared from the one baseline you choose.
+- Reads that cross a service boundary (a backend returns a Stripe object as JSON and a frontend reads it) are only seen if the frontend types the value as a Stripe object; otherwise the field-name check above is the only link.
 
 ## Development
 
