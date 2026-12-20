@@ -179,14 +179,19 @@ class StripeResolver:
                 chain = re.sub(r"\s+", "", match.group(1))
                 line = source.count("\n", 0, match.start()) + 1
                 method, path = BUILTIN.get(chain, (None, None))
-                fields, use = result_use(source, match.start(), match.end())
+                fields, use, reason = result_use(source, match.start(), match.end())
                 found.setdefault((line, chain), {
                     "file": relative, "line": line, "kind": "sdk_endpoint_call", "provider": provider,
                     "package": "stripe", "sdk_call": chain, "host": "api.stripe.com",
                     "path": path, "method": method, "api_version": None,
                     "confidence": confidence, "response_fields": fields, "result_use": use,
+                    **({"result_use_reason": reason} if reason else {}),
                 })
-        return [found[key] for key in sorted(found)]
+        calls = [found[key] for key in sorted(found)]
+        if ANY_IMPORT.search(source):
+            seen = {ref["line"] for ref in calls}
+            calls.extend(ref for ref in typed_reads(source, relative, provider) if ref["line"] not in seen)
+        return calls
 
 
 MAX_RESULT_SCOPE = 4000
@@ -217,25 +222,31 @@ def _scope_tail(source: str, start: int) -> str:
     return source[start:end]
 
 
-def result_use(source: str, call_start: int, call_end: int) -> tuple[list[str], str]:
+def result_use(source: str, call_start: int, call_end: int) -> tuple[list[str], str, str | None]:
     """How the call's result is used, read conservatively.
 
-    "fields_read": the result is bound to a name (or destructured) and, until the enclosing
-    block ends, only read through plain property access; response_fields lists every field read.
-    "unknown": anything else (not bound, returned, passed on, spread, reassigned, scope too long).
+    "fields_read": the result is discarded (the call is a statement of its own), or it is
+    bound to a name (or destructured) and, until the enclosing block ends, only read through
+    plain property access or checked for existence (``!x``, ``if (x)``, ``x == null``,
+    ``typeof x``, ``x && ...``); response_fields lists every field read.
+    "unknown": anything else (not bound, returned, passed on, spread, reassigned, scope too
+    long), with a short reason.
     """
     prefix = source[max(0, call_start - 200):call_start]
     # Allow the client expression itself (e.g. "this.stripe" or "getStripe()") between binding and call.
     head = re.sub(r"(?:" + IDENT + r"(?:\s*\([^()]*\))?\s*\.\s*)*$", "", prefix)
-    binding = BINDING.search(head)
-    if not binding:
-        return [], "unknown"
     args = _scope_tail(source, call_end)  # the call's own arguments, up to its closing paren
     if len(args) >= MAX_RESULT_SCOPE:
-        return [], "unknown"
-    tail = _scope_tail(source, call_end + len(args) + 1)
+        return [], "unknown", "scope_too_long"
+    after_call = call_end + len(args) + 1
+    binding = BINDING.search(head)
+    if not binding:
+        if DISCARD_HEAD.search(head) and DISCARD_TAIL.match(source, after_call):
+            return [], "fields_read", "discarded"  # `await stripe.x.update(...);`: nothing reads the result
+        return [], "unknown", "not_bound"
+    tail = _scope_tail(source, after_call)
     if len(tail) >= MAX_RESULT_SCOPE:
-        return [], "unknown"
+        return [], "unknown", "scope_too_long"
     if binding.group(2) is not None:
         names = []
         for part in binding.group(2).split(","):
@@ -244,9 +255,9 @@ def result_use(source: str, call_start: int, call_end: int) -> tuple[list[str], 
                 continue
             key = part.split(":", 1)[0].split("=", 1)[0].strip()
             if key.startswith("...") or not re.fullmatch(IDENT, key):
-                return [], "unknown"
+                return [], "unknown", "spread"
             names.append(key)
-        return sorted(set(names)), "fields_read"
+        return sorted(set(names)), "fields_read", None
     name = re.escape(binding.group(1))
     uses = list(re.finditer(rf"(?<![\w$]){name}(?![\w$])", tail))
     fields = set()
@@ -263,8 +274,30 @@ def result_use(source: str, call_start: int, call_end: int) -> tuple[list[str], 
         if bracket:
             fields.add(bracket.group(1))
             continue
-        return [], "unknown"
-    return sorted(fields), "fields_read"
+        if _existence_check(tail[max(0, use.start() - 40):use.start()], after):
+            continue
+        if re.match(r"\s*=(?![=>])", after):
+            return [], "unknown", "reassigned"
+        return [], "unknown", "passed_on"
+    return sorted(fields), "fields_read", None
+
+
+# A call that is a statement of its own: preceded by the start of a statement, followed by its end.
+DISCARD_HEAD = re.compile(r"(?:^|[;{}]|\)|\belse|\btry|=>\s*\{)\s*(?:await\s+)?$")
+DISCARD_TAIL = re.compile(r"[ \t]*(?:;|\}|\r?\n(?!\s*(?:[.?\[(`+\-*/%,&|^<>=:]|in\b|instanceof\b|as\b)))")
+
+
+def _existence_check(before: str, after: str) -> bool:
+    """True when this use of the result only tests whether it exists; nothing is read or passed on."""
+    if re.search(r"(?<![!=])!\s*$", before) or re.search(r"\btypeof\s+$", before):
+        return True
+    if re.match(r"\s*[!=]==?\s*(?:null|undefined)\b", after):
+        return True
+    if re.match(r"\s*&&", after) or re.match(r"\s*\?(?![.?])", after):
+        return True  # `x && …` and `x ? … : …` hand on x only when it is falsy
+    if re.search(r"\b(?:if|while)\s*\(\s*$", before) and re.match(r"\s*\)", after):
+        return True
+    return False
 
 
 def _pairs(body: str) -> list[tuple[str, str]]:
@@ -336,3 +369,78 @@ def sdk_operations(spec: dict) -> dict[str, tuple[str, str]]:
             method = {"delete": "del"}.get(method, method)
             operations.setdefault(f"{prefix}{_plural(_lower_first(resource['class_name']))}.{method}", (verb.upper(), path))
     return operations
+
+
+TYPED_CAST = re.compile(rf"\b(?:const|let|var)\s+({IDENT})\s*(?::[^=;\n]+)?=[^;\n]*?\bas\s+Stripe\.([A-Z]\w*(?:\.[A-Z]\w*)*)(?![\w$.<\[])")
+TYPED_ANNOTATION = re.compile(rf"(?<![\w$.])({IDENT})\s*\??\s*:\s*Stripe\.([A-Z]\w*(?:\.[A-Z]\w*)*)(\[\])?(?![\w$.<\[])")
+ELEMENT_CALLBACK = r"\s*\??\.\s*(?:filter|map|forEach|find|findLast|some|every|flatMap|sort)\s*\(\s*(?:async\s*)?\(?\s*({ident})\b"
+
+
+def typed_reads(source: str, relative: str, provider: str | None) -> list[dict]:
+    """Field reads on values typed as a Stripe object (``x as Stripe.Invoice``, ``(sub: Stripe.Subscription)``).
+
+    This is how webhook payloads (``event.data.object as Stripe.Invoice``) and objects handed between
+    functions are read. Only plain property reads are recorded; a typed value that is passed on is not
+    flagged, because the reads are what tie the code to a field.
+    """
+    found: dict[tuple[int, str], dict] = {}
+    for pattern in (TYPED_CAST, TYPED_ANNOTATION):
+        for match in pattern.finditer(source):
+            name, type_name = match.group(1), match.group(2)
+            if name in {"const", "let", "var", "return", "type", "as"}:
+                continue
+            statement = re.match(r"[^;\n]*", source[match.end():])
+            line_start = source.rfind("\n", 0, match.start()) + 1
+            declared = re.match(r"\s*(?:export\s+)?(?:const|let|var)\b", source[line_start:match.start() + 1]) or pattern is TYPED_CAST
+            if declared:
+                body = match.end() + (statement.end() if statement else 0)
+            else:
+                # A parameter: reads happen in the function body that follows the parameter list.
+                brace = source.find("{", match.end(), match.end() + 400)
+                if brace < 0:
+                    continue
+                body = brace + 1
+            tail = _scope_tail(source, body)
+            if pattern is TYPED_ANNOTATION and match.group(3):
+                # An array of Stripe objects: follow element callbacks (subs.filter((s) => s.x)) and for-of loops.
+                fields = set()
+                element = rf"(?<![\w$.]){re.escape(name)}" + ELEMENT_CALLBACK.format(ident=IDENT)
+                for each in re.finditer(element, tail):
+                    args = tail.index("(", each.start()) + 1  # the whole callback, not just its parameter list
+                    fields |= _plain_reads(each.group(1), _scope_tail(tail, args))
+                for each in re.finditer(rf"\bfor\s*\(\s*(?:const|let|var)\s+({IDENT})\s+of\s+{re.escape(name)}\s*\)", tail):
+                    brace = tail.find("{", each.end(), each.end() + 20)
+                    loop = _scope_tail(tail, brace + 1) if brace >= 0 else tail[each.end():each.end() + 400].split(";", 1)[0]
+                    fields |= _plain_reads(each.group(1), loop)
+            else:
+                fields = _plain_reads(name, tail)
+            if not fields:
+                continue
+            line = source.count("\n", 0, match.start()) + 1
+            entry = found.setdefault((line, type_name), {
+                "file": relative, "line": line, "kind": "sdk_typed_value", "provider": provider, "package": "stripe",
+                "sdk_type": type_name, "host": "api.stripe.com", "confidence": "type_annotation_field_read",
+                "response_fields": [], "result_use": "fields_read",
+            })
+            entry["response_fields"] = sorted(set(entry["response_fields"]) | fields)
+    return [found[key] for key in sorted(found)]
+
+
+def _plain_reads(name: str, text: str) -> set[str]:
+    """Fields read as name.field, name?.field or name["field"] in text."""
+    fields = {m.group(1) for m in re.finditer(rf"(?<![\w$.]){re.escape(name)}\s*\??\.\s*({IDENT})", text)}
+    fields |= {m.group(1) for m in re.finditer(rf"(?<![\w$.]){re.escape(name)}\s*\??\.?\[\s*['\"]([^'\"]+)['\"]\s*\]", text)}
+    return fields
+
+
+def sdk_types(spec: dict) -> dict[str, str]:
+    """Map stripe-node type names (``Invoice``, ``Checkout.Session``) to component schema names."""
+    types: dict[str, str] = {}
+    schemas = spec.get("components", {}).get("schemas", {}) if isinstance(spec.get("components"), dict) else {}
+    for key, schema in schemas.items() if isinstance(schemas, dict) else []:
+        resource = schema.get("x-stripeResource") if isinstance(schema, dict) else None
+        if not isinstance(resource, dict) or not isinstance(resource.get("class_name"), str):
+            continue
+        package = str(resource.get("in_package") or "")
+        types.setdefault(f"{package}.{resource['class_name']}" if package else resource["class_name"], key)
+    return types

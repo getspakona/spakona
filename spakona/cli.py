@@ -52,6 +52,7 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("--fail-on-deprecation", action="store_true", help="Exit 2 when a deprecation matches a call site")
     check.add_argument("--fail-on-additive", action="store_true", help="Exit 2 when an additive change (new enum value, newly nullable) matches a call site")
     check.add_argument("--fail-on-nested", action="store_true", help="With --fail-on-match, also fail on nested matches (a.b[].c); off by default because nested field reads aren't tracked")
+    check.add_argument("--fail-on-unnamed", action="store_true", help="With --fail-on-match, also fail on removed fields that no code in the repo names, where the result is passed on whole; off by default")
     check.add_argument("--include-unread-additive", action="store_true", help="Also list additive changes on fields the code isn't seen reading")
     check.add_argument("--include-existing-deprecations", action="store_true", help="Also report items already deprecated in the baseline")
     check.add_argument("--json", action="store_true", help="Print the full machine-readable report instead of the summary (for scripts and agents)")
@@ -100,7 +101,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if args.command == "check":
         result["ci"] = ci_gate(result["findings"], fail_on_match=args.fail_on_match, fail_on_deprecation=args.fail_on_deprecation,
-                               fail_on_additive=args.fail_on_additive, fail_on_nested=args.fail_on_nested)
+                               fail_on_additive=args.fail_on_additive, fail_on_nested=args.fail_on_nested,
+                               fail_on_unnamed=args.fail_on_unnamed)
     if args.command == "scan" and args.text:
         print(f"Local API dependencies in {result['root']} ({result['coverage']})")
         for item in result["third_party_dependencies"]:
@@ -140,24 +142,32 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def ci_gate(findings: list[dict], *, fail_on_match: bool, fail_on_deprecation: bool, fail_on_additive: bool, fail_on_nested: bool) -> dict:
+def ci_gate(findings: list[dict], *, fail_on_match: bool, fail_on_deprecation: bool, fail_on_additive: bool, fail_on_nested: bool,
+            fail_on_unnamed: bool = False) -> dict:
     """Which matched findings fail CI under the given flags.
 
     Nested findings (a.b[].c) only match at endpoint level, because nested field reads aren't tracked,
-    so they fail CI only with --fail-on-nested. They're always listed in the report.
+    so they fail CI only with --fail-on-nested. Removed fields that no code in the repo names, on results
+    that are passed on whole, fail CI only with --fail-on-unnamed. Both are always listed in the report.
     """
     quiet = ("not_applicable", "endpoint_match_field_not_read")
     enabled = {"potential_breaking": fail_on_match, "deprecation": fail_on_deprecation, "additive": fail_on_additive}
-    failing, held_back = [], []
+    failing, held_back, nested, unnamed = [], [], 0, 0
     for finding in findings:
         if not finding["references"] or finding["applicability"].startswith(quiet) or not enabled.get(finding["severity"]):
             continue
         if finding["rule"].startswith("nested_") and not fail_on_nested:
             held_back.append(finding["id"])
+            nested += 1
+            continue
+        if finding["applicability"] == "endpoint_match_field_not_named" and not fail_on_unnamed:
+            held_back.append(finding["id"])
+            unnamed += 1
             continue
         failing.append(finding["id"])
-    return {"failing": failing, "nested_held_back": len(held_back), "held_back": held_back,
-            "flags": [name for name, on in (("fail-on-match", fail_on_match), ("fail-on-deprecation", fail_on_deprecation), ("fail-on-additive", fail_on_additive), ("fail-on-nested", fail_on_nested)) if on]}
+    return {"failing": failing, "nested_held_back": nested, "unnamed_held_back": unnamed, "held_back": held_back,
+            "flags": [name for name, on in (("fail-on-match", fail_on_match), ("fail-on-deprecation", fail_on_deprecation), ("fail-on-additive", fail_on_additive),
+                                            ("fail-on-nested", fail_on_nested), ("fail-on-unnamed", fail_on_unnamed)) if on]}
 
 
 if __name__ == "__main__":

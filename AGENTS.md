@@ -38,6 +38,8 @@ Run `check` with `--json`: without it you get a short human summary, not the fie
   - `inferred_field_use_*`: the code reads the changed top-level field.
   - `endpoint_match_*`: the code calls the endpoint; use of the field is unknown.
   - `endpoint_match_field_not_read`: the code calls the endpoint, and every result is read only through fields spakona can list, none of them this one. Low priority; doesn't fail CI.
+  - `endpoint_match_field_not_named`: the result is passed on whole and no code in the repo names the field. Doesn't fail CI unless `--fail-on-unnamed`; still say it's unconfirmed, since code outside the repo could read it.
+- Findings with method `TYPE` (path like `Stripe.Invoice`) come from reads on values typed as a Stripe object, such as webhook payloads. Webhook payloads follow the webhook endpoint's API version, not the SDK's.
   - `not_matched_in_supported_scan`: no recognized call, which is not proof of no use. Check `unresolved` in the scan for dynamic URLs and wrappers.
 - Nested findings (`a.b[].c`) only match at endpoint level: spakona tracks top-level field reads, not nested ones. They don't fail CI unless `--fail-on-nested` is set, but check them by hand when the code reads that path.
 - Additive changes (new enum values, newly nullable) are listed only where the code reads the field. `coverage.additive_hidden` says how many were left out; `--include-unread-additive` shows them.

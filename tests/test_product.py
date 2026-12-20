@@ -29,6 +29,8 @@ class ProductTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         (self.root / "app.ts").write_text("const result = await fetch('https://api.example.test/orders/123');\n")
+        # The result isn't read field by field, but other code names the removed field, so it still gates.
+        (self.root / "view.ts").write_text("export const show = (order: any) => order.total;\n")
         self.old = self.root / "old.json"
         self.new = self.root / "new.json"
         self.old.write_text(json.dumps(spec({"id": {"type": "string"}, "total": {"type": "number"}}, extra=True)))
@@ -56,6 +58,33 @@ class ProductTest(unittest.TestCase):
         process = subprocess.run([sys.executable, "-m", "spakona.cli", "check", "--repo", str(self.root), "--name", "example", "--latest", str(self.new), "--fail-on-match", "--json"], capture_output=True, text=True)
         self.assertEqual(process.returncode, 2, process.stderr)
         self.assertEqual(json.loads(process.stdout)["findings"], result["findings"])
+
+    def test_passed_on_result_with_unnamed_field_is_held_back(self):
+        (self.root / "view.ts").unlink()
+        save_baseline(self.root, "example", self.old)
+        result = check_changes(self.root, "example", self.new)
+        [matched] = [f for f in result["findings"] if f["rule"] == "response_property_removed"]
+        self.assertEqual(matched["applicability"], "endpoint_match_field_not_named")
+        process = subprocess.run([sys.executable, "-m", "spakona.cli", "check", "--repo", str(self.root), "--name", "example", "--latest", str(self.new), "--fail-on-match"], capture_output=True, text=True)
+        self.assertEqual(process.returncode, 0, process.stdout)
+        self.assertIn("NOT NAMED  GET /orders/{id}  Response property total removed", process.stdout)
+        self.assertIn("1 unnamed held back", process.stdout)
+        strict = subprocess.run([sys.executable, "-m", "spakona.cli", "check", "--repo", str(self.root), "--name", "example", "--latest", str(self.new), "--fail-on-match", "--fail-on-unnamed"], capture_output=True, text=True)
+        self.assertEqual(strict.returncode, 2, strict.stdout)
+        self.assertIn("BREAKING   GET /orders/{id}  Response property total removed", strict.stdout)
+
+    def test_field_named_in_a_template_or_sql_file_still_gates(self):
+        (self.root / "view.ts").unlink()
+        (self.root / "report.sql").write_text("select data->>'total' from orders;\n")
+        save_baseline(self.root, "example", self.old)
+        [matched] = [f for f in check_changes(self.root, "example", self.new)["findings"] if f["rule"] == "response_property_removed"]
+        self.assertEqual(matched["applicability"], "endpoint_match_version_unknown")
+
+    def test_field_named_only_in_a_comment_does_not_count(self):
+        (self.root / "view.ts").write_text("// order.total used to be shown here\nexport {};\n")
+        save_baseline(self.root, "example", self.old)
+        [matched] = [f for f in check_changes(self.root, "example", self.new)["findings"] if f["rule"] == "response_property_removed"]
+        self.assertEqual(matched["applicability"], "endpoint_match_field_not_named")
 
     def test_inventory_conflict_and_stale_confirmation(self):
         original = scan_repository(self.root)

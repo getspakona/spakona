@@ -104,11 +104,11 @@ class ResultUseTest(unittest.TestCase):
 
     def test_fields_read_through_property_access(self):
         src = "async function f(){\n const sub = await stripe.subscriptions.retrieve(id, {expand: ['items']});\n if (sub.status === 'active') use(sub.items?.data);\n}\n"
-        self.assertEqual(self.use(src), (["items", "status"], "fields_read"))
+        self.assertEqual(self.use(src)[:2], (["items", "status"], "fields_read"))
 
     def test_destructuring_lists_fields(self):
         src = "const { url, id: sessionId } = await stripe.checkout.sessions.create({});\n"
-        self.assertEqual(self.use(src), (["id", "url"], "fields_read"))
+        self.assertEqual(self.use(src)[:2], (["id", "url"], "fields_read"))
 
     def test_escaping_results_stay_unknown(self):
         for src in ["return await stripe.subscriptions.retrieve(id);",
@@ -117,6 +117,35 @@ class ResultUseTest(unittest.TestCase):
                     "const s = await stripe.subscriptions.retrieve(id);\nconst copy = {...s};",
                     "const { ...rest } = await stripe.subscriptions.retrieve(id);"]:
             self.assertEqual(self.use(src)[1], "unknown", src)
+
+    def test_discarded_result_is_not_a_read(self):
+        # Cal.com paid-apps.ts and PaymentService.ts: update/cancel called for effect only.
+        for src in ["if (paid) {\n  await stripe.subscriptions.update(id, { metadata: { a } });\n}\n",
+                    "await this.stripe.paymentIntents.cancel(id, { stripeAccount });\nreturn true;",
+                    "try { await stripe.subscriptions.cancel(id) } catch (e) {}",
+                    "x();\nstripe.customers.del(id)\nlog('done');"]:
+            self.assertEqual(self.use(src), ([], "fields_read", "discarded"), src)
+
+    def test_calls_whose_value_goes_somewhere_are_not_discarded(self):
+        for src in ["return await stripe.subscriptions.retrieve(id);",
+                    "const f = () => stripe.subscriptions.retrieve(id);",
+                    "await stripe.subscriptions.retrieve(id)\n  .then(use);",
+                    "save(await stripe.subscriptions.retrieve(id));",
+                    "const all = [await stripe.subscriptions.retrieve(id)];"]:
+            self.assertEqual(self.use(src)[1], "unknown", src)
+
+    def test_existence_checks_are_not_reads(self):
+        src = ("async function f(id) {\n  const s = await stripe.checkout.sessions.retrieve(id);\n  if (!s) return null;\n"
+               "  if (s) log('x');\n  if (typeof s === 'object' && s !== null && s.url) go(s.url);\n  return s ? s.status : null;\n}\n")
+        self.assertEqual(self.use(src), (["status", "url"], "fields_read", None))
+
+    def test_escape_reasons(self):
+        cases = {"const s = await stripe.subscriptions.retrieve(id);\nreturn { s };": "passed_on",
+                 "let s = await stripe.subscriptions.retrieve(id);\ns = other;": "reassigned",
+                 "const { ...rest } = await stripe.subscriptions.retrieve(id);": "spread",
+                 "use(await stripe.subscriptions.retrieve(id));": "not_bound"}
+        for src, reason in cases.items():
+            self.assertEqual(self.use(src)[1:], ("unknown", reason), src)
 
 
 class FieldNotReadTest(unittest.TestCase):

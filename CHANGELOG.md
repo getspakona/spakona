@@ -2,6 +2,23 @@
 
 All notable changes to spakona. Dates are release dates.
 
+## 0.1.3 (unreleased)
+
+Fixes from running spakona on public repos before launch (Cal.com, Helicone, Dub, Formbricks).
+
+### Fewer false positives
+- A Stripe SDK call whose result is thrown away (`await stripe.subscriptions.update(...);`) is no longer reported as "field use unknown". On Cal.com this removed 5 of 12 breaking findings.
+- Existence checks on a result (`if (!sub)`, `if (sub)`, `sub == null`, `typeof sub`, `sub && ...`, `sub ? ... : ...`) no longer count as passing it on.
+- New applicability `endpoint_match_field_not_named`: when a result is passed on whole and no code in the repository names the removed field, the finding is held back (listed, not gating) instead of failing `--fail-on-match`. `--fail-on-unnamed` restores the old behaviour. On Cal.com this held back 5 more; 2 stay breaking because the field names appear elsewhere in the repo.
+- "Field use unknown" now says why for SDK calls too (not assigned, passed on, reassigned, spread, function too long).
+
+### Reads it used to miss
+- Reads on values typed as a Stripe object are checked against the object's schema: `event.data.object as Stripe.Invoice` (webhook payloads), parameters typed `Stripe.Subscription`, and arrays of them read through `.filter`/`.map`/`.forEach`/`for…of`. Findings use method `TYPE`, path `Stripe.<Type>`, rule `object_property_removed`. On Helicone this found `invoice.subscription_details` in the webhook handler and `subscription.discount` in an admin report, both previously found only by hand.
+
+### Report
+- When neither spec has Stripe's SDK metadata, `check` says to use `openapi/spec3.sdk.json` instead of `spec3.json`.
+- The read list next to a call puts the finding's field first.
+
 ## 0.1.2 (2026-12-08)
 
 ### MCP
