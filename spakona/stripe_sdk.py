@@ -40,7 +40,8 @@ class ModuleIndex:
     file is the closest match; anything else stays unresolved.
     """
 
-    def __init__(self, files: list[str]):
+    def __init__(self, files: list[str], packages: dict[str, tuple[str, dict]] | None = None):
+        self.packages = packages or {}
         self.modules: dict[str, str] = {}
         for file in sorted(files, key=lambda f: f.endswith(tuple("/index" + e for e in SOURCE_EXTS))):
             key = file.rsplit(".", 1)[0]
@@ -63,6 +64,10 @@ class ModuleIndex:
         if not spec or spec == "stripe":
             return None
         spec = re.sub(r"\.(?:m|c)?[jt]sx?$", "", spec)
+        if not spec.startswith("."):
+            found = self._resolve_package(spec)
+            if found:
+                return found
         if spec.startswith("."):
             key = posixpath.normpath(posixpath.join(directory, spec))
             return self.modules.get(key) or (self.modules.get(key[: -len("/index")]) if key.endswith("/index") else None)
@@ -76,6 +81,85 @@ class ModuleIndex:
                     return None
                 return self.modules[scored[0][1]]
         return None
+
+
+    def _resolve_package(self, spec: str) -> str | None:
+        """A workspace package by its package.json name, through its exports / main / src/index."""
+        for name in sorted(self.packages, key=len, reverse=True):
+            if spec != name and not spec.startswith(name + "/"):
+                continue
+            directory, entries = self.packages[name]
+            sub = "." + spec[len(name):]
+            candidates = [entries[sub]] if sub in entries else []
+            if sub == ".":
+                candidates += ["src/index", "index"]
+            else:
+                candidates += [sub[2:], "src/" + sub[2:]]
+            for candidate in candidates:
+                key = posixpath.normpath(posixpath.join(directory, re.sub(r"\.(?:d\.)?(?:m|c)?[jt]sx?$", "", candidate)))
+                key = key.replace("/dist/", "/src/") if key not in self.modules and "/dist/" in key else key
+                found = self.modules.get(key) or (self.modules.get(key[: -len("/index")]) if key.endswith("/index") else None)
+                if found:
+                    return found
+            return None
+        return None
+
+
+FUNC_DECL = re.compile(rf"\b(?:async\s+)?function\s*\*?\s*({IDENT})\s*(?:<[^>]*>)?\s*\(")
+ARROW_DECL = re.compile(rf"\b(?:const|let|var)\s+({IDENT})\s*(?::[^=;\n]+)?=\s*(?:async\s*)?(?:\(|{IDENT}\s*=>)")
+METHOD_DECL = re.compile(rf"^[ \t]*(?:(?:public|private|protected|static|async|readonly|override)\s+)*(?:get\s+)?({IDENT})\s*(?:<[^>]*>)?\s*\(", re.M)
+NOT_METHODS = {"if", "for", "while", "switch", "catch", "function", "return", "constructor", "super", "await", "typeof", "new", "else", "do", "with"}
+
+
+def _after_params(source: str, open_paren: int) -> int:
+    """Index just past the parameter list that opens at open_paren."""
+    params = _scope_tail(source, open_paren + 1)
+    return open_paren + 1 + len(params) + 1
+
+
+def _returns_stripe(source: str, after_params: int, clients: set[str]) -> bool:
+    """Does the function whose parameters end at after_params return a Stripe client?
+
+    Yes when its declared return type is Stripe (or Promise<Stripe>), when its body creates one
+    with `new Stripe(`, or when it returns a value already known to be a client."""
+    head = re.match(r"\s*(?::\s*([^{=;]+?))?\s*(=>|\{)", source[after_params:after_params + 300])
+    if not head:
+        return False
+    if head.group(1) and re.fullmatch(r"(?:Promise\s*<\s*)?Stripe\s*>?(?:\s*\|\s*(?:null|undefined))*", head.group(1).strip()):
+        return True
+    start = after_params + head.end()
+    if head.group(2) == "=>" and not source[start:start + 20].lstrip().startswith("{"):
+        body = source[start:start + 400]
+        return bool(re.match(r"\s*\(?\s*new\s+Stripe\s*\(", body))
+    if head.group(2) == "=>":
+        start = source.index("{", start)
+    body = _scope_tail(source, start + 1)
+    if len(body) > 3000:
+        return False
+    if re.search(r"\bnew\s+Stripe\s*\(", body):
+        return True
+    return any(re.search(rf"\breturn\s+(?:await\s+)?{re.escape(c)}\s*[;\n}}]", body) for c in clients)
+
+
+def local_factories(source: str, clients: set[str]) -> tuple[set[str], set[str]]:
+    """(functions, methods) in this file that return a Stripe client."""
+    functions, methods = set(), set()
+    for pattern in (FUNC_DECL, ARROW_DECL):
+        for match in pattern.finditer(source):
+            if source[match.end() - 1] == "(":
+                after = _after_params(source, match.end() - 1)
+            else:  # `x => ...`: a single bare parameter
+                after = match.end() - 2
+            if _returns_stripe(source, after, clients):
+                functions.add(match.group(1))
+    if re.search(r"\bclass\b", source):
+        for match in METHOD_DECL.finditer(source):
+            if match.group(1) in NOT_METHODS:
+                continue
+            paren = source.find("(", match.start(1))
+            if _returns_stripe(source, _after_params(source, paren), clients | {f"this.{c}" for c in clients}):
+                methods.add(match.group(1))
+    return functions, methods
 
 
 class StripeResolver:
@@ -114,6 +198,15 @@ class StripeResolver:
                 body = body[: end.start()] if end else body
                 if re.search(r"\bnew\s+Stripe\s*\(", body) or any(re.search(rf"\breturn\b[^;\n]*(?<![\w$.]){re.escape(b)}\b", body) for b in bindings):
                     found.setdefault(name, "factory")
+        if ANY_IMPORT.search(source):
+            known = {m.group(1) for m in NEW_BINDING.finditer(source)} | {m.group(1) for m in NEW_ASSIGN.finditer(source)}
+            exported_list = {exported: local for match in EXPORT_LIST.finditer(source) for local, exported in _pairs(match.group(1))}
+            for name in local_factories(source, known)[0]:
+                if re.search(rf"\bexport\s+(?:default\s+)?(?:async\s+)?(?:function\s*\*?\s*|(?:const|let|var)\s+){re.escape(name)}\b", source):
+                    found.setdefault(name, "factory")
+                for exported, local in exported_list.items():
+                    if local == name:
+                        found.setdefault(exported, "factory")
         if depth < MAX_REEXPORT_DEPTH:
             for match in REEXPORT_LIST.finditer(source):
                 target = self.index.resolve(match.group(2), file)
@@ -165,6 +258,11 @@ class StripeResolver:
         for name, kind in self.exports(relative).items():
             if kind == "factory" and name != "default":
                 factories.add(name)
+        if ANY_IMPORT.search(source) or factories or clients:
+            # Factories and methods defined here: function getStripe(): Stripe {...}, private getStripe() {...}
+            functions, methods = local_factories(source, {c for c in clients if not c.startswith("this.")} | {c[5:] for c in clients if c.startswith("this.")})
+            factories |= functions
+            factories |= {f"this.{m}" for m in methods}
         for factory in factories:
             pattern = rf"\b(?:const|let|var)\s+({IDENT})\s*(?::[^=;\n]+)?=\s*(?:await\s+)?{re.escape(factory)}\s*\("
             for match in re.finditer(pattern, source):

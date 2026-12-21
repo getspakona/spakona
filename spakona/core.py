@@ -215,6 +215,30 @@ def _resolve(spec: dict, value: object) -> object:
     return value
 
 
+def _workspace_package(root: Path, path: Path) -> tuple[str, str, dict] | None:
+    """(name, directory, entry points) of a workspace package, so `@acme/utils` imports resolve to its source."""
+    try:
+        data = json.loads(_read_bounded(path, MAX_PROVIDER_BYTES))
+    except (SpakonaError, OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("name"), str):
+        return None
+    entries: dict[str, str] = {}
+    exports = data.get("exports")
+    if isinstance(exports, str):
+        exports = {".": exports}
+    if isinstance(exports, dict):
+        for key, target in exports.items():
+            if isinstance(target, dict):  # conditional exports: prefer source-ish conditions
+                target = next((target[c] for c in ("types", "import", "default", "require", "node") if isinstance(target.get(c), str)), None)
+            if isinstance(key, str) and key.startswith(".") and isinstance(target, str):
+                entries[key] = target
+    for field in ("types", "typings", "module", "main"):
+        if "." not in entries and isinstance(data.get(field), str):
+            entries["."] = data[field]
+    return data["name"], path.parent.relative_to(root).as_posix(), entries
+
+
 def scan_repository(root: Path) -> dict:
     root = root.resolve(strict=True)
     if not root.is_dir():
@@ -229,6 +253,7 @@ def scan_repository(root: Path) -> dict:
     eligible: list[str] = []
     excluded_dirs: list[dict] = []
     wrapper_calls: Counter = Counter()
+    packages: dict[str, tuple[str, dict]] = {}
     for directory, dirs, files in os.walk(root, followlinks=False):
         for d in sorted(dirs):
             if d in EXCLUDED and d not in QUIET_EXCLUDED and not (Path(directory) / d).is_symlink():
@@ -239,6 +264,11 @@ def scan_repository(root: Path) -> dict:
         dirs[:] = sorted(d for d in dirs if d not in EXCLUDED and not (Path(directory) / d).is_symlink())
         for filename in sorted(files):
             path = Path(directory) / filename
+            if filename == "package.json" and not path.is_symlink():
+                manifest = _workspace_package(root, path)
+                if manifest:
+                    packages.setdefault(manifest[0], manifest[1:])
+                continue
             if path.suffix not in SOURCE_SUFFIXES or path.is_symlink() or filename.endswith((".d.ts", ".min.ts", ".generated.ts")):
                 continue
             eligible.append(path.relative_to(root).as_posix())
@@ -249,7 +279,7 @@ def scan_repository(root: Path) -> dict:
         except (SpakonaError, UnicodeDecodeError):
             return None
 
-    stripe = StripeResolver(ModuleIndex(eligible), read_clean)
+    stripe = StripeResolver(ModuleIndex(eligible, packages), read_clean)
     for relative in eligible:
         try:
             raw = _read_bounded(root / relative, MAX_SOURCE_BYTES)

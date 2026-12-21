@@ -15,6 +15,10 @@ Fixes from running spakona on public repos before launch (Cal.com, Helicone, Dub
 ### Reads it used to miss
 - Reads on values typed as a Stripe object are checked against the object's schema: `event.data.object as Stripe.Invoice` (webhook payloads), parameters typed `Stripe.Subscription`, and arrays of them read through `.filter`/`.map`/`.forEach`/`for…of`. Findings use method `TYPE`, path `Stripe.<Type>`, rule `object_property_removed`. On Helicone this found `invoice.subscription_details` in the webhook handler and `subscription.discount` in an admin report, both previously found only by hand.
 
+### Stripe clients from functions (CFFN-123)
+- A function, arrow function or class method that returns a Stripe client is now followed as the client: declared return type `Stripe` (or `Promise<Stripe>`), a body that creates `new Stripe(...)`, or one that returns a known client. Covers `this.getStripe().subscriptions.list(...)`, `const stripe = getStripe()` in the same file, and `stripe().subscriptions.retrieve(...)` imported from another module.
+- Workspace packages resolve by their `package.json` name and `exports`/`main`, so `import { stripe } from "@acme/utils"` reaches the package's source. Before, these calls were silently missed: Gitpod 0 → 7 calls, Neat 0 → 3, Cap 1 → 164.
+
 ### Report
 - When neither spec has Stripe's SDK metadata, `check` says to use `openapi/spec3.sdk.json` instead of `spec3.json`.
 - The read list next to a call puts the finding's field first.
