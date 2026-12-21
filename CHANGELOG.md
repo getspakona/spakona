@@ -2,7 +2,7 @@
 
 All notable changes to spakona. Dates are release dates.
 
-## 0.1.3 (unreleased)
+## 0.1.3 (2026-12-21)
 
 Fixes from running spakona on public repos before launch (Cal.com, Helicone, Dub, Formbricks).
 
