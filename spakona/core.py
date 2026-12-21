@@ -841,8 +841,48 @@ def _typed_value_findings(findings: list[dict], baseline: dict, latest: dict, in
             "verification": "not_run", "baseline_sha256": baseline_hash, "latest_sha256": latest_hash,
         })
 
+# Fields Stripe's changelog says were removed, but that spec3.sdk.json still lists (the SDK spec keeps some
+# fields the public spec3.json drops). Each entry: (schema, property, API version that removed it, source).
+KNOWN_REMOVALS = (
+    ("invoice", "subscription", "2025-03-31.basil",
+     "https://docs.stripe.com/changelog/basil/2025-03-31/adds-new-parent-field-to-invoicing-objects"),
+)
+
+
+def _version_date(spec: dict) -> str | None:
+    match = re.match(r"(\d{4}-\d{2}-\d{2})", str((spec.get("info") or {}).get("version") or ""))
+    return match.group(1) if match else None
+
+
+def _apply_known_removals(baseline: dict, latest: dict) -> tuple[dict, list[dict]]:
+    """Drop KNOWN_REMOVALS from a copy of the latest spec when the comparison crosses the removing version."""
+    old_date, new_date = _version_date(baseline), _version_date(latest)
+    if not old_date or not new_date:
+        return latest, []
+    old_schemas = (baseline.get("components") or {}).get("schemas") or {}
+    new_schemas = (latest.get("components") or {}).get("schemas") or {}
+    applied, patched = [], {}
+    for schema, prop, version, source in KNOWN_REMOVALS:
+        if not old_date < version[:10] <= new_date:
+            continue
+        if prop not in ((old_schemas.get(schema) or {}).get("properties") or {}):
+            continue
+        current = patched.get(schema, new_schemas.get(schema))
+        if not isinstance(current, dict) or prop not in (current.get("properties") or {}):
+            continue
+        properties = {k: v for k, v in current["properties"].items() if k != prop}
+        patched[schema] = {**current, "properties": properties}
+        if "required" in current:
+            patched[schema]["required"] = [r for r in current["required"] if r != prop]
+        applied.append({"schema": schema, "property": prop, "removed_in": version, "source": source})
+    if not applied:
+        return latest, []
+    components = {**(latest.get("components") or {}), "schemas": {**new_schemas, **patched}}
+    return {**latest, "components": components}, applied
+
 
 def compare_specs(baseline: dict, latest: dict, inventory: dict, baseline_hash: str, latest_hash: str, *, include_existing_deprecations: bool = False, include_unread_additive: bool = False) -> dict:
+    latest, known_removals = _apply_known_removals(baseline, latest)
     old_ops, new_ops = _operations(baseline), _operations(latest)
     sdk_ops = sdk_operations(latest)
     for chain, target in sdk_operations(baseline).items():
@@ -931,7 +971,7 @@ def compare_specs(baseline: dict, latest: dict, inventory: dict, baseline_hash: 
         "status": "changes_detected" if any(f["severity"] == "potential_breaking" for f in findings) else ("deprecations_detected" if any(f["severity"] == "deprecation" for f in findings) else ("additive_changes_detected" if findings else "no_supported_breaking_changes_detected")),
         "summary": _summary(findings),
         "source": {"baseline_sha256": baseline_hash, "latest_sha256": latest_hash, "server_hosts": sorted(server_paths)},
-        "coverage": {"inventory": inventory.get("coverage", "unknown"), "rules": ["operation removed", "required parameter added", "required request property added", "response property removed", "response property type changed", "nested response property removed", "nested response property type changed", "object property removed (Stripe-typed values)"], "additive_rules": ["response enum value added", "response property became nullable"], "additive_reported": "all" if include_unread_additive else "only where code reads the field", "additive_hidden": 0 if include_unread_additive else len(unread_additive), "nested_depth": MAX_NESTED_DEPTH, "deprecation_rules": ["operation deprecated", "parameter deprecated", "request property deprecated", "response property deprecated"], "include_existing_deprecations": include_existing_deprecations, "sdk_calls": sdk_coverage, "limits": ["OpenAPI 3.x with internal JSON Pointer $ref only", "JSON response properties to 3 levels below the top", "simple local fetch/axios field flow is inferred, not proven", "no behavioral or runtime verification", "API version applicability is not evaluated"]},
+        "coverage": {"inventory": inventory.get("coverage", "unknown"), "rules": ["operation removed", "required parameter added", "required request property added", "response property removed", "response property type changed", "nested response property removed", "nested response property type changed", "object property removed (Stripe-typed values)"], "additive_rules": ["response enum value added", "response property became nullable"], "additive_reported": "all" if include_unread_additive else "only where code reads the field", "additive_hidden": 0 if include_unread_additive else len(unread_additive), "nested_depth": MAX_NESTED_DEPTH, "deprecation_rules": ["operation deprecated", "parameter deprecated", "request property deprecated", "response property deprecated"], "include_existing_deprecations": include_existing_deprecations, "sdk_calls": sdk_coverage, "known_removals_applied": known_removals, "limits": ["OpenAPI 3.x with internal JSON Pointer $ref only", "JSON response properties to 3 levels below the top", "simple local fetch/axios field flow is inferred, not proven", "no behavioral or runtime verification", "API version applicability is not evaluated"]},
         "findings": findings,
     }
 
