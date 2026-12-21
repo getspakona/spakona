@@ -19,6 +19,9 @@ Fixes from running spakona on public repos before launch (Cal.com, Helicone, Dub
 - A function, arrow function or class method that returns a Stripe client is now followed as the client: declared return type `Stripe` (or `Promise<Stripe>`), a body that creates `new Stripe(...)`, or one that returns a known client. Covers `this.getStripe().subscriptions.list(...)`, `const stripe = getStripe()` in the same file, and `stripe().subscriptions.retrieve(...)` imported from another module.
 - Workspace packages resolve by their `package.json` name and `exports`/`main`, so `import { stripe } from "@acme/utils"` reaches the package's source. Before, these calls were silently missed: Gitpod 0 → 7 calls, Neat 0 → 3, Cap 1 → 164.
 
+### Removals the Stripe SDK spec still lists
+- Stripe's `spec3.sdk.json` still lists `invoice.subscription`, which the 2025-03-31.basil changelog removed (replaced by `invoice.parent.subscription_details.subscription`). Comparing across that version now reports it as removed, in responses and on `Stripe.Invoice` values such as webhook payloads. The JSON `coverage.known_removals_applied` lists each such correction with its changelog link. Helicone (acacia → latest) gains 2 findings: a webhook handler and an invoicing manager that read `subscription`.
+
 ### Report
 - When neither spec has Stripe's SDK metadata, `check` says to use `openapi/spec3.sdk.json` instead of `spec3.json`.
 - The read list next to a call puts the finding's field first.
