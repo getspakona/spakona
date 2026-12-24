@@ -165,6 +165,29 @@ The text report lists these in their own "Held back, not gating" sections, never
 
 Each run pulls the provider's current published OpenAPI document, writes the report to the job summary, annotates the lines it names, and fails the job with exit code 2 when a supported breaking change matches a call site, or 1 on an input or source error. The same rules as above decide what fails. Setup, inputs, outputs and a complete workflow: [spakona-action README](https://github.com/getspakona/spakona-action#readme).
 
+## Agent skill
+
+[`skills/spakona/SKILL.md`](skills/spakona/SKILL.md) teaches a coding agent when to run the check (before a Stripe version bump, or on a pull request that makes one), how to read the JSON report, and what to tell you. It uses the CLI, so there is no server to connect.
+
+Paste this into Claude Code or Cursor (now Grok Build), in the repository you want to check. It needs [`uv`](https://docs.astral.sh/uv/) or Python 3.11+.
+
+```text
+Set up the spakona skill in this repository, then run its first check.
+
+1. Use curl -fsSL to save
+   https://raw.githubusercontent.com/getspakona/spakona/main/skills/spakona/SKILL.md
+   unchanged. Claude Code: .claude/skills/spakona/SKILL.md
+   Cursor or Grok Build: .cursor/skills/spakona/SKILL.md
+2. Read the saved file and follow its "First-time setup". You may create files
+   under .spakona/. If you can't tell which Stripe API version this code runs,
+   stop and ask me.
+3. Run the check and report the result the way the file describes.
+
+Don't edit my code, commit, or install anything else without asking.
+```
+
+To add the skill without running a check: `npx skills add getspakona/spakona --skill spakona`.
+
 ## MCP server
 
 spakona ships a local MCP server, so a coding agent can scan the repository it's working in and check a provider's spec change without leaving the chat. It runs on your machine over stdio and sends none of your code anywhere. Each server process is confined to one repository root.
