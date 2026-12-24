@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import helpers  # noqa: F401  (turns telemetry off)
 from spakona.mcp import resolve_root
 
 INIT = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}

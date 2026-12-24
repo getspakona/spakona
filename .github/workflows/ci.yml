@@ -25,6 +25,7 @@ jobs:
       - run: python -m unittest discover -s tests -v
         env:
           PYTHONDONTWRITEBYTECODE: "1"
+          SPAKONA_NO_TELEMETRY: "1"
 
   package:
     runs-on: ubuntu-latest

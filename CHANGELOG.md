@@ -4,6 +4,8 @@ All notable changes to spakona. Dates are release dates.
 
 ## Unreleased
 
+- Anonymous, opt-out usage telemetry for `check` and the MCP server. The first run sends nothing: the CLI prints a notice, and the MCP server returns one as `telemetry_notice` in its first tool result for the agent to pass on; CI and `--offline` runs never send. Turn it off with `spakona telemetry disable`, `SPAKONA_NO_TELEMETRY=1`, `DO_NOT_TRACK=1` or `--no-telemetry`. Every event is listed at https://spakona.dev/telemetry. No new dependency.
+- The MCP server has a `spakona://telemetry` resource that states what it sends.
 - Added an agent skill, `skills/spakona/SKILL.md`, and a one-paste setup prompt in the README.
 - AGENTS.md: start from the `ci` block, don't quote `summary` as the number of breaks, and find Stripe's spec tag from the SDK release.
 

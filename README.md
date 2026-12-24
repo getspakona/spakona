@@ -127,7 +127,7 @@ The scan records the call (`checkout.sessions.create`). `check` turns it into an
 
 ## Where state lives
 
-Everything spakona writes stays inside the scanned repository's `.spakona/` folder:
+Everything spakona writes about your code stays inside the scanned repository's `.spakona/` folder (its [telemetry setting](#telemetry) is the one file it keeps elsewhere):
 
 - `.spakona/providers/`: your provider definitions. Commit these.
 - `.spakona/inventory.json`: the reviewed scan, saved by `save-inventory --scan-id ID`. It is reported as stale if the code changes afterwards.
@@ -190,7 +190,7 @@ To add the skill without running a check: `npx skills add getspakona/spakona --s
 
 ## MCP server
 
-spakona ships a local MCP server, so a coding agent can scan the repository it's working in and check a provider's spec change without leaving the chat. It runs on your machine over stdio and sends none of your code anywhere. Each server process is confined to one repository root.
+spakona ships a local MCP server, so a coding agent can scan the repository it's working in and check a provider's spec change without leaving the chat. It runs on your machine over stdio and sends none of your code anywhere ([usage data](#telemetry) is separate). Each server process is confined to one repository root.
 
 The commands below use [`uvx`](https://docs.astral.sh/uv/), which fetches spakona and a suitable Python on first run. Without uv, run `pip install spakona` (Python 3.11+) and use `spakona-mcp` as the command instead of `uvx --from spakona spakona-mcp`.
 
@@ -280,6 +280,24 @@ Deprecation rules flag what is about to change: an operation, parameter, request
 - Behaviour and runtime responses are not checked.
 - API version applicability isn't evaluated. A monorepo with services pinned to different Stripe versions is compared from the one baseline you choose.
 - Reads that cross a service boundary (a backend returns a Stripe object as JSON and a frontend reads it) are only seen if the frontend types the value as a Stripe object; otherwise the field-name check above is the only link.
+
+## Telemetry
+
+spakona sends anonymous usage data so we can see what works and what breaks. It never sends code, file paths, repository or provider names, spec URLs, spec contents or error messages. [Every event and property is listed here](https://spakona.dev/telemetry), and the code is one file: [`spakona/telemetry.py`](spakona/telemetry.py).
+
+- **What:** when a `check` starts, finishes or fails (duration, number of breaking changes, number of files, error code), and which MCP tool was called (never its arguments or results). Each event has your OS, Python and spakona versions and a random ID.
+- **First run:** it gives a notice and sends nothing. The CLI prints it; the MCP server puts it in its first tool result and asks your agent to pass it on.
+- **Never sent** in CI (so not by the GitHub Action) or with `--offline`.
+
+To turn it off:
+
+```bash
+spakona telemetry disable          # permanently, on this machine; also deletes the random ID
+export SPAKONA_NO_TELEMETRY=1      # or with an environment variable; DO_NOT_TRACK=1 works too
+spakona check --no-telemetry ...   # for one run
+```
+
+`spakona telemetry status` shows the current setting. `SPAKONA_TELEMETRY_DEBUG=1` prints each event instead of sending it. The setting and the ID are in `~/.config/spakona/telemetry.json`. Powered by [PostHog](https://posthog.com).
 
 ## Development
 

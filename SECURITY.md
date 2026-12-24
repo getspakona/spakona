@@ -17,6 +17,7 @@ spakona runs locally and reads code and specs it's pointed at. The areas where a
 - **Spec fetching** (`--spec`/`--latest` URLs, `latest_spec_url`): HTTPS only, public hosts only, no embedded credentials, redirects re-checked, size and time limits. A way around any of these is in scope.
 - **MCP server:** file paths must stay inside `--root`, and the server must not replace baselines or overwrite provider definitions.
 - **Parsing:** OpenAPI documents and TypeScript sources are untrusted input. Crashes, hangs or unbounded memory use on crafted input are in scope.
-- **Writes:** spakona writes only inside the scanned repository's `.spakona/` folder. Anything that writes elsewhere is in scope.
+- **Writes:** spakona writes only inside the scanned repository's `.spakona/` folder, plus its telemetry setting in `~/.config/spakona/telemetry.json`. Anything that writes elsewhere is in scope.
+- **Telemetry:** only the events and properties listed at [spakona.dev/telemetry](https://spakona.dev/telemetry) may be sent, and none after an opt-out. Anything else that leaves the machine is in scope.
 
 Out of scope: findings that are wrong without a security impact (please open a normal issue), and problems in a provider's own API or spec.

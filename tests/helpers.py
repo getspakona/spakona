@@ -1,7 +1,11 @@
 """Test-only provider definitions. Spakona itself ships none; users write their own."""
 
 import json
+import os
 from pathlib import Path
+
+# No test run may send usage data. tests/test_telemetry.py removes this and points spakona at a local server.
+os.environ["SPAKONA_NO_TELEMETRY"] = "1"
 
 HOSTS = {
     "stripe": (["api.stripe.com"], ["stripe"]),

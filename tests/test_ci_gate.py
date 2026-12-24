@@ -6,6 +6,7 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
+import helpers  # noqa: F401  (turns telemetry off)
 from spakona import cli
 from spakona.cli import ci_gate
 

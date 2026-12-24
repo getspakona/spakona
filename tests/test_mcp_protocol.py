@@ -18,7 +18,7 @@ def run(*lines: str, root: str) -> list[dict]:
     """Send raw lines then a ping; return every reply. The ping proves the server survived."""
     stdin = "".join(line if line.endswith("\n") else line + "\n" for line in lines) + json.dumps(PING) + "\n"
     proc = subprocess.run([sys.executable, "-m", "spakona.mcp", "--root", root], input=stdin, capture_output=True, text=True,
-                          env={"PYTHONPATH": REPO, "PATH": ""}, timeout=60)
+                          env={"PYTHONPATH": REPO, "PATH": "", "SPAKONA_NO_TELEMETRY": "1"}, timeout=60)
     replies = [json.loads(line) for line in proc.stdout.splitlines()]
     assert replies and replies[-1] == {"jsonrpc": "2.0", "id": 99, "result": {}}, (proc.stdout, proc.stderr)
     return replies[:-1]
