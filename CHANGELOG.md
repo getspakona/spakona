@@ -2,6 +2,11 @@
 
 All notable changes to spakona. Dates are release dates.
 
+## Unreleased
+
+- Added an agent skill, `skills/spakona/SKILL.md`, and a one-paste setup prompt in the README.
+- AGENTS.md: start from the `ci` block, don't quote `summary` as the number of breaks, and find Stripe's spec tag from the SDK release.
+
 ## 0.1.3 (2026-12-21)
 
 Fixes from running spakona on public repos before launch (Cal.com, Helicone, Dub, Formbricks).
