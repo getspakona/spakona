@@ -5,14 +5,18 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from pathlib import Path
 
+from . import telemetry
 from .report import render_check
 from .core import SpakonaError, check_changes, explain_change, init_provider, list_providers, save_baseline, save_inventory, scan_repository
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="spakona", description="Local API dependency inventory and OpenAPI change impact analysis")
+    no_telemetry = {"action": "store_true", "default": argparse.SUPPRESS, "help": "Send no anonymous usage data for this run (see spakona telemetry status)"}
+    parser.add_argument("--no-telemetry", **no_telemetry)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("mcp", help="Run the MCP server over stdio (same as spakona-mcp; see spakona mcp --help)", add_help=False)
     scan = sub.add_parser("scan", help="Inspect supported TypeScript usage")
@@ -63,6 +67,10 @@ def build_parser() -> argparse.ArgumentParser:
     explain.add_argument("--provider")
     explain.add_argument("--offline", action="store_true")
     explain.add_argument("--finding-id", required=True)
+    for command in (scan, init, providers, inventory, baseline, check, explain):
+        command.add_argument("--no-telemetry", **no_telemetry)
+    usage = sub.add_parser("telemetry", help="Show or change whether spakona sends anonymous usage data")
+    usage.add_argument("action", choices=["status", "disable", "enable"], nargs="?", default="status")
     return parser
 
 
@@ -73,13 +81,66 @@ def _spec_arg(value: str | None) -> str | Path | None:
     return Path(value).resolve(strict=True)
 
 
+def _telemetry_command(action: str) -> int:
+    if action != "status":
+        try:
+            telemetry.set_disabled(action == "disable")
+        except (OSError, RuntimeError) as exc:
+            print(f"Couldn't save the setting ({exc}). Set SPAKONA_NO_TELEMETRY=1 to turn telemetry off.", file=sys.stderr)
+            return 1
+    reason = telemetry.off_reason()
+    if reason:
+        print(f"Telemetry: off ({reason})")
+    else:
+        print("Telemetry: on")
+        print(f"Anonymous ID: {telemetry.anonymous_id() or 'none yet (created on the next run)'}")
+    print(f"What is collected: {telemetry.DETAILS_URL}")
+    return 0
+
+
+def _spec_source(value: str | None) -> str:
+    if value is None:
+        return "provider"
+    return "url" if value.startswith(("https://", "http://")) else "file"
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    if argv[:2] == ["--no-telemetry", "mcp"]:
+        argv = ["mcp", "--no-telemetry", *argv[2:]]
     if argv[:1] == ["mcp"]:
         # `spakona mcp` == `spakona-mcp`, so `uvx spakona mcp` works from the PyPI package name.
         from .mcp import main as mcp_main
         return mcp_main(argv[1:], prog="spakona mcp")
     args = build_parser().parse_args(argv)
+    if args.command == "telemetry":
+        return _telemetry_command(args.action)
+    usage = telemetry.Telemetry("cli", off=getattr(args, "no_telemetry", False) or getattr(args, "offline", False))
+    try:
+        return _run(args, usage)
+    finally:
+        if notice := usage.notice():
+            print(notice, file=sys.stderr)
+        usage.close()
+
+
+def _run(args: argparse.Namespace, usage: telemetry.Telemetry) -> int:
+    if args.command != "check":
+        return _execute(args, usage)
+    started = time.monotonic()
+    usage.capture("check_started", {"latest_source": _spec_source(args.latest)})
+    try:
+        return _execute(args, usage, started)
+    except Exception as exc:
+        _check_failed(usage, started, exc)
+        raise
+
+
+def _check_failed(usage: telemetry.Telemetry, started: float, exc: Exception) -> None:
+    usage.capture("check_failed", {"duration_ms": round((time.monotonic() - started) * 1000), "error_type": telemetry.error_type(exc)})
+
+
+def _execute(args: argparse.Namespace, usage: telemetry.Telemetry, started: float = 0.0) -> int:
     try:
         if args.command == "scan":
             result = scan_repository(args.repo)
@@ -98,6 +159,8 @@ def main(argv: list[str] | None = None) -> int:
             result = check_changes(args.repo.resolve(strict=True), args.name, _spec_arg(args.latest), provider=args.provider, offline=args.offline, include_existing_deprecations=args.include_existing_deprecations, include_unread_additive=args.include_unread_additive)
     except (SpakonaError, FileNotFoundError, PermissionError) as exc:
         print(json.dumps({"status": "error", "code": getattr(exc, "code", "invalid_path"), "message": str(exc)}), file=sys.stderr)
+        if args.command == "check":
+            _check_failed(usage, started, exc)
         return 1
     if args.command == "check":
         result["ci"] = ci_gate(result["findings"], fail_on_match=args.fail_on_match, fail_on_deprecation=args.fail_on_deprecation,
@@ -137,8 +200,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  SDKs: {', '.join(item['sdk_packages']) or '-'}; hosts: {', '.join(item['api_hosts']) or '-'}")
     else:
         print(json.dumps(result, indent=2, ensure_ascii=False))
-    if args.command == "check" and result["ci"]["failing"]:
-        return 2
+    if args.command == "check":
+        # Counted the same way whatever flags were passed: breaking changes that --fail-on-match would fail on.
+        breaks = ci_gate(result["findings"], fail_on_match=True, fail_on_deprecation=False, fail_on_additive=False, fail_on_nested=False)["failing"]
+        usage.capture("check_completed", {"duration_ms": round((time.monotonic() - started) * 1000), "breaks_found": len(breaks),
+                                          "has_breaks": bool(breaks), "files_scanned": result["inventory"]["files_scanned"]})
+        if result["ci"]["failing"]:
+            return 2
     return 0
 
 

@@ -24,6 +24,10 @@ python3 -m pip install -e .
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
 ```
 
+Tests never send telemetry: `tests/helpers.py` turns it off. When you run a source build by hand, set `SPAKONA_NO_TELEMETRY=1`.
+
+A new telemetry event or property needs an entry in `ALLOWED` in `tests/test_telemetry.py` and on https://spakona.dev/telemetry.
+
 ## Security issues
 
 Don't open a public issue. See [SECURITY.md](SECURITY.md).

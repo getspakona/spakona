@@ -8,7 +8,7 @@ import tarfile
 import zipfile
 from pathlib import Path
 
-WHEEL_REQUIRED = {"spakona/__init__.py", "spakona/cli.py", "spakona/core.py", "spakona/fetch.py", "spakona/mcp.py", "spakona/stripe_sdk.py"}
+WHEEL_REQUIRED = {"spakona/__init__.py", "spakona/cli.py", "spakona/core.py", "spakona/fetch.py", "spakona/mcp.py", "spakona/stripe_sdk.py", "spakona/telemetry.py"}
 LICENSE_FILES = ("LICENSE", "NOTICE")
 # Names and contents that must never be in a public build.
 FORBIDDEN_NAMES = re.compile(r"(^|/)(\.env(\..+)?|\.spakona|\.git|\.venv|[^/]+\.bundle|[^/]+\.pem|[^/]+\.key)(/|$)", re.IGNORECASE)

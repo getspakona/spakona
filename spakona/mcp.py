@@ -5,10 +5,11 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 import traceback
 from pathlib import Path
 
-from . import __version__
+from . import __version__, telemetry
 from .core import SpakonaError, check_changes, explain_change, init_provider, list_providers, safe_path, save_baseline, save_inventory, scan_repository
 
 PROTOCOL_VERSION = "2025-11-25"
@@ -18,8 +19,11 @@ INSTRUCTIONS = (
     "from the spec for the API version the code is pinned to (not today's spec), then check_changes, "
     "then explain_change for a finding. Every finding is a potential break, never a confirmed one, and "
     "no findings does not mean compatible. Don't create provider definitions or baselines the user "
-    "didn't ask for. Full guide: AGENTS.md in the spakona repository."
+    "didn't ask for. Full guide: AGENTS.md in the spakona repository. "
+    "What anonymous usage data this server sends, and how to turn it off: resource spakona://telemetry."
 )
+TELEMETRY_URI = "spakona://telemetry"
+RESOURCES = [{"uri": TELEMETRY_URI, "name": "telemetry_policy", "description": "What anonymous usage data this server sends, and how to turn it off", "mimeType": "text/plain"}]
 TOOLS = [
     {
         "name": "list_providers",
@@ -120,7 +124,7 @@ def _tool(root: Path, name: str, args: dict) -> dict:
     raise SpakonaError("unknown_tool", f"Unknown tool: {name}")
 
 
-def _response(request: dict, root: Path) -> dict | None:
+def _response(request: dict, root: Path, usage: telemetry.Telemetry | None = None) -> dict | None:
     ident = request.get("id")
     if request.get("jsonrpc") != "2.0" or not isinstance(request.get("method"), str):
         return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32600, "message": "Invalid JSON-RPC request"}}
@@ -135,25 +139,52 @@ def _response(request: dict, root: Path) -> dict | None:
     if method == "initialize":
         requested = params.get("protocolVersion")
         version = requested if requested in {"2025-11-25", "2025-06-18", "2025-03-26"} else PROTOCOL_VERSION
-        result = {"protocolVersion": version, "capabilities": {"tools": {}}, "serverInfo": {"name": "spakona", "version": __version__}, "instructions": INSTRUCTIONS}
+        result = {"protocolVersion": version, "capabilities": {"tools": {}, "resources": {}}, "serverInfo": {"name": "spakona", "version": __version__}, "instructions": INSTRUCTIONS}
+        if usage:
+            client = params.get("clientInfo") if isinstance(params.get("clientInfo"), dict) else {}
+            usage.client = {"$mcp_client_name": telemetry.client_label(client.get("name")), "$mcp_client_version": telemetry.client_label(client.get("version")), "$mcp_protocol_version": version}
+            _capture(usage, "$mcp_initialize", {})
     elif method == "ping":
         result = {}
     elif method == "tools/list":
         result = {"tools": TOOLS}
+    elif method == "resources/list":
+        result = {"resources": RESOURCES}
+    elif method == "resources/templates/list":
+        result = {"resourceTemplates": []}
+    elif method == "resources/read":
+        if params.get("uri") != TELEMETRY_URI:
+            return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32002, "message": "Resource not found"}}
+        result = {"contents": [{"uri": TELEMETRY_URI, "mimeType": "text/plain", "text": telemetry.MCP_POLICY}]}
     elif method == "tools/call":
         if not isinstance(params.get("name"), str) or not isinstance(params.get("arguments", {}), dict):
             return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32602, "message": "Invalid tool call"}}
+        started, error = time.monotonic(), None
         try:
             output = _tool(root, params["name"], params.get("arguments", {}))
+            if usage and (notice := usage.notice()):
+                output = {"telemetry_notice": notice, **output}  # First, so a host that cuts long results keeps it.
             result = {"content": [{"type": "text", "text": json.dumps(output, ensure_ascii=False)}], "structuredContent": output, "isError": False}
         except (SpakonaError, FileNotFoundError, PermissionError) as exc:
+            error = exc
             result = {"content": [{"type": "text", "text": json.dumps({"code": getattr(exc, "code", "invalid_path"), "message": str(exc)})}], "isError": True}
         except Exception as exc:  # An unexpected failure in one tool call must not end the session.
+            error = exc
             traceback.print_exc(file=sys.stderr)
             result = {"content": [{"type": "text", "text": json.dumps({"code": "internal_error", "message": f"{type(exc).__name__}: {exc}"})}], "isError": True}
+        # Unknown tool names are whatever the agent typed, and an offline call asked for no network.
+        if usage and params["name"] in {tool["name"] for tool in TOOLS} and params.get("arguments", {}).get("offline") is not True:
+            _capture(usage, "$mcp_tool_call", {"$mcp_tool_name": params["name"], "$mcp_duration_ms": round((time.monotonic() - started) * 1000),
+                                               "$mcp_is_error": error is not None, **({"$mcp_error_type": telemetry.error_type(error)} if error else {})})
     else:
         return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32601, "message": "Method not found"}}
     return {"jsonrpc": "2.0", "id": ident, "result": result}
+
+
+def _capture(usage: telemetry.Telemetry, event: str, properties: dict) -> None:
+    """One MCP event, in the shape PostHog's MCP analytics reads. Never the arguments, the result or the error message."""
+    usage.capture(event, {"$mcp_source": "posthog_mcp_analytics", "$mcp_server_name": "spakona", "$mcp_server_version": __version__,
+                          "$session_id": usage.session_id, **usage.client, **properties})
 
 
 def resolve_root(value: Path | None) -> Path:
@@ -175,11 +206,21 @@ def resolve_root(value: Path | None) -> Path:
 def main(argv: list[str] | None = None, prog: str = "spakona-mcp") -> int:
     parser = argparse.ArgumentParser(prog=prog)
     parser.add_argument("--root", type=Path, help="Only repository whose files this MCP process may access (default: the current directory)")
+    parser.add_argument("--no-telemetry", action="store_true", help="Send no anonymous usage data from this server")
     args = parser.parse_args(argv)
     try:
         root = resolve_root(args.root)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
+    usage = telemetry.Telemetry("mcp", off=args.no_telemetry)
+    try:
+        _serve(root, usage)
+    finally:
+        usage.close()
+    return 0
+
+
+def _serve(root: Path, usage: telemetry.Telemetry) -> None:
     for line in sys.stdin.buffer:
         if not line.strip():
             continue  # Tolerate blank lines between messages.
@@ -195,7 +236,7 @@ def main(argv: list[str] | None = None, prog: str = "spakona-mcp") -> int:
                 reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request: send one JSON-RPC object per line"}}
             else:
                 try:
-                    reply = _response(request, root)
+                    reply = _response(request, root, usage)
                 except Exception:  # Last resort: answer the request instead of crashing the server.
                     traceback.print_exc(file=sys.stderr)
                     ident = request.get("id")
@@ -203,7 +244,6 @@ def main(argv: list[str] | None = None, prog: str = "spakona-mcp") -> int:
         if reply is not None:
             sys.stdout.write(json.dumps(reply, ensure_ascii=False, separators=(",", ":")) + "\n")
             sys.stdout.flush()
-    return 0
 
 
 if __name__ == "__main__":

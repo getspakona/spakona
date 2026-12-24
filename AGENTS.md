@@ -51,6 +51,10 @@ Run `check` with `--json`: without it you get a short human summary, not the fie
 
 Use `spakona explain --name <id> --finding-id <id>` for one finding. Re-read the provider's own changelog or migration guide for the replacement before editing. Make the smallest change, run the project's tests, and tell the user what you verified and what you didn't.
 
+## Telemetry
+
+spakona sends anonymous usage data after its first run (never code, paths or names; see https://spakona.dev/telemetry). If a first run prints the telemetry notice, or a tool result has a `telemetry_notice` field, tell the user what it says. Don't turn telemetry on or off without asking.
+
 ## Limits to state plainly
 
 TypeScript only. OpenAPI 3.x with internal `$ref`s only. Literal `fetch`/`axios` URLs and mapped SDK calls (Stripe today); dynamic URLs, wrappers and shared clients stay unresolved. No behaviour or runtime checks. API versions aren't evaluated: the baseline you choose stands in for the version the code runs.

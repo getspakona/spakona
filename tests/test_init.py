@@ -7,6 +7,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+import helpers  # noqa: F401  (turns telemetry off)
 from spakona import cli, fetch
 from spakona.core import SpakonaError, check_changes, init_provider, list_providers
 from spakona.mcp import _tool
