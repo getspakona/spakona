@@ -367,7 +367,7 @@ class ProductTest(unittest.TestCase):
         responses = [json.loads(line) for line in process.stdout.splitlines()]
         self.assertEqual([x["id"] for x in responses], [1, 2, 3, 4, 5, 6, 7])
         self.assertEqual(responses[0]["result"]["protocolVersion"], "2025-11-25")
-        self.assertEqual(len(responses[1]["result"]["tools"]), 7)
+        self.assertEqual(len(responses[1]["result"]["tools"]), 8)
         self.assertEqual(responses[2]["result"]["structuredContent"]["references"][0]["file"], "app.ts")
         self.assertEqual(responses[4]["result"]["structuredContent"]["status"], "changes_detected")
         self.assertTrue(responses[5]["result"]["isError"])
