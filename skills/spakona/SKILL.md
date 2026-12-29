@@ -21,20 +21,15 @@ Skip it when the API version isn't changing.
 
 Skip this if `.spakona/baselines/stripe.json` exists. Setup writes two small files under `.spakona/`. If the user hasn't already agreed to that, ask.
 
-1. **Find the version the code runs today.** Look for `apiVersion` in `new Stripe(...)`. If it isn't set, `stripe` 12 and later uses the version built into the installed package; older packages use the Stripe account's default, which only the user can look up.
-2. **Find the matching Stripe spec tag.** Stripe publishes it for each SDK release:
-   ```bash
-   curl -fsS https://raw.githubusercontent.com/stripe/stripe-node/v<installed stripe version>/OPENAPI_VERSION
-   ```
-   If `apiVersion` in the code differs from that SDK's own version, use the tag from a stripe-node release whose [changelog](https://github.com/stripe/stripe-node/blob/master/CHANGELOG.md) pins the code's version.
-3. **Save the provider and the baseline:**
-   ```bash
-   uvx spakona@latest init --repo . --id stripe --sdk-package stripe \
-     --spec https://raw.githubusercontent.com/stripe/openapi/master/openapi/spec3.sdk.json
-   uvx spakona@latest baseline --repo . --name stripe --provider stripe \
-     --spec https://raw.githubusercontent.com/stripe/openapi/<tag>/openapi/spec3.sdk.json
-   ```
-4. **Check the baseline.** `info_version` in `.spakona/baselines/stripe.json` must equal the version from step 1. If it doesn't, or you couldn't find the version, stop and ask. A wrong baseline reports changes this code never went through.
+```bash
+uvx spakona@latest init stripe --repo . --no-check
+```
+
+It reads the API version from `apiVersion` in the code or from the installed `stripe` package, prints where it found it, and saves the matching baseline. Tell the user the version and the evidence line.
+
+If it stops with an error, it wrote nothing. Show the user what it says and rerun with `--api-version <their answer>`. Don't pick a version yourself: a wrong baseline reports changes this code never went through.
+
+If the code handles Stripe webhooks, ask which API version the webhook endpoint uses (Stripe Dashboard, on the endpoint). Add `--webhook-version <version>` to the check below. If they don't know, run without it and say webhooks weren't compared.
 
 Never use `baseline --replace` or `init --force` without asking. For an API other than Stripe, follow [AGENTS.md](https://github.com/getspakona/spakona/blob/main/AGENTS.md).
 
@@ -45,7 +40,7 @@ report=$(mktemp)
 uvx spakona@latest check --repo . --name stripe --fail-on-match --json > "$report"; echo "exit $?"
 ```
 
-This compares against Stripe's newest spec. If the user is moving to a specific SDK version, get its tag as in step 2 and add `--latest https://raw.githubusercontent.com/stripe/openapi/<target tag>/openapi/spec3.sdk.json`.
+This compares against Stripe's newest spec. If the user is moving to a specific SDK version, get its spec tag with `curl -fsS https://raw.githubusercontent.com/stripe/stripe-node/v<target stripe version>/OPENAPI_VERSION` and add `--latest https://raw.githubusercontent.com/stripe/openapi/<target tag>/openapi/spec3.sdk.json`.
 
 Exit 0 means nothing gated, 2 means at least one finding matches code, 1 means the check itself failed. On 1, report the error and draw no conclusion about the code.
 
@@ -72,6 +67,7 @@ console.log(JSON.stringify({
 - **`gate: held_back`**: spakona couldn't confirm a use. Either the change is nested deeper than it tracks, or the result is passed on whole and nothing in the repo names the field. Search the code for the field before you mention one.
 - **`at`** lists every call to that endpoint, not only the affected ones. The affected lines are those whose brackets contain the changed field, or that say `unknown`.
 - **`change` starting with `TYPE Stripe.…`** is a read on a Stripe-typed value, usually a webhook payload. Those follow the version set on the webhook endpoint in Stripe, not the SDK's.
+- **`change` starting with `WEBHOOK Stripe.…`** means the endpoint's version doesn't send a field the code reads. If that version is right, the read is `undefined` today.
 - **Don't quote the top-level `summary`.** Its "match code" count includes endpoints the code calls without reading the changed field.
 
 Open each affected line before reporting it, and where it says `unknown`, follow the result to see whether the field is read. For one finding in detail: `uvx spakona@latest explain --repo . --name stripe --finding-id <id>`, with the same `--latest` if you used one.

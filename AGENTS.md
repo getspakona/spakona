@@ -10,6 +10,8 @@ Given a TypeScript repository and two OpenAPI documents for an API it calls, spa
 
 ## Setup in the user's repository
 
+**For Stripe**, one command does steps 1 to 4: `spakona init stripe` (over MCP, `setup_stripe`, then `check_changes` with name `stripe`). If it stops because the API version is unclear, show the user its message and pass their answer as `--api-version`; don't pick one yourself. If the code handles webhooks, ask which API version the webhook endpoint uses in the Stripe Dashboard and pass it as `--webhook-version`. For other APIs:
+
 1. **Find the provider.** Look for the SDK in `package.json` (e.g. `stripe`) or the API host in `fetch`/`axios` calls.
 2. **Create a provider definition**, from the provider's published OpenAPI document:
    ```bash
@@ -44,6 +46,7 @@ Run `check` with `--json`: without it you get a short human summary, not the fie
   - `endpoint_match_field_not_named`: the result is passed on whole and no code in the repo names the field. Doesn't fail CI unless `--fail-on-unnamed`; still say it's unconfirmed, since code outside the repo could read it.
   - `not_matched_in_supported_scan`: no recognized call, which is not proof of no use. Check `unresolved` in the scan for dynamic URLs and wrappers.
 - Findings with method `TYPE` (path like `Stripe.Invoice`) come from reads on values typed as a Stripe object, such as webhook payloads. Webhook payloads follow the webhook endpoint's API version, not the SDK's.
+- Findings with method `WEBHOOK` mean the endpoint's version doesn't send a field the code reads. If the version given is right, that read is already `undefined`; no upgrade is needed to trigger it. `webhooks.version` is null when the endpoint's version isn't known, and then nothing was compared.
 - Nested findings (`a.b[].c`) only match at endpoint level: spakona tracks top-level field reads, not nested ones. They don't fail CI unless `--fail-on-nested` is set, but check them by hand when the code reads that path.
 - Additive changes (new enum values, newly nullable) are listed only where the code reads the field. `coverage.additive_hidden` says how many were left out; `--include-unread-additive` shows them.
 

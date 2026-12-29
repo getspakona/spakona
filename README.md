@@ -6,7 +6,7 @@
 
 > **Licence:** spakona is source-available under ELv2: free to use and self-host for any purpose, including commercial; you can't offer it as a hosted service. [Licence FAQ](#licence)
 
-spakona is a local CLI and MCP server for TypeScript repositories. You give it two OpenAPI snapshots of an API your code uses, an older one and a newer one. It reports which breaking contract changes touch call sites it can find in your code, and it says plainly where it isn't sure.
+spakona is a local CLI and MCP server for TypeScript repositories. It compares two versions of an API your code uses: for Stripe it finds them itself, for other APIs you give it two OpenAPI files. It reports which breaking contract changes touch call sites it can find in your code, and it says plainly where it isn't sure.
 
 **Status:** v0.1.3, alpha. Source-available under the [Elastic License 2.0](LICENSE). It runs on your machine. When you run `check`, it pulls the provider's current published OpenAPI document (if you've told it where that lives); it does not watch providers in the background, prove runtime compatibility, or write migration code.
 
@@ -14,8 +14,18 @@ spakona is a local CLI and MCP server for TypeScript repositories. You give it t
 
 Requirements: Python 3.11+ (PyYAML is installed as a dependency).
 
+**Stripe**, in the repository you want to check:
+
 ```bash
 python3 -m pip install spakona
+spakona init stripe
+```
+
+That finds the Stripe API version the code runs (from `apiVersion`, or the installed `stripe` package), saves the matching baseline, and lists the changes between it and Stripe's newest version that touch your code. No spec files to find. If it can't tell the version, or your services run different ones, it stops and asks you to pass `--api-version`. `stripe` packages before 12 use your Stripe account's default version when the code sets none, which only you can look up.
+
+**Any other API** with an OpenAPI document:
+
+```bash
 spakona init --repo /path/to/repo --spec https://example.com/openapi.json --sdk-package example-sdk
 spakona scan --repo /path/to/repo --text
 spakona baseline --repo /path/to/repo --name orders --spec /path/to/old-openapi.yaml
@@ -48,9 +58,9 @@ Coverage is partial: "nothing found" is not "safe to upgrade".
 Set the baseline to the spec for **the API version your code is pinned to**, and let `check` pull the provider's current spec each run:
 
 ```bash
-# Stripe, pinned to 2025-05-28.basil: baseline from the stripe/openapi tag for that version
+# What `spakona init stripe` does for you, by hand: the stripe/openapi tag for 2025-05-28.basil
 spakona baseline --repo . --name stripe --provider stripe \
-  --spec https://raw.githubusercontent.com/stripe/openapi/v1774/openapi/spec3.sdk.json
+  --spec https://raw.githubusercontent.com/stripe/openapi/v1773/openapi/spec3.sdk.json
 
 # Pulls latest_spec_url from .spakona/providers/stripe.json, then compares
 spakona check --repo . --name stripe --fail-on-match
@@ -74,7 +84,7 @@ spakona check --repo "$demo" --name demo --latest "$demo/latest.yaml"
 
 ## Bring your own providers
 
-spakona ships no provider list. Matching a contract change to your code works from the hosts in the OpenAPI files' `servers` entries, so no provider setup is needed for `check`.
+Stripe is the only provider spakona knows by name (`init stripe`). Matching a contract change to your code works from the hosts in the OpenAPI files' `servers` entries, so no provider setup is needed for `check`.
 
 Provider definitions are optional labels. They group scan results by service, let the scanner recognise SDK imports, and tell `check` where the provider's latest spec lives.
 
@@ -121,7 +131,18 @@ Stripe is the one SDK spakona follows. It finds calls such as `stripe.checkout.s
 - clients returned by an exported factory such as `getStripe()`;
 - values annotated with the `Stripe` type, such as `private readonly stripe: Stripe`.
 
-The scan records the call (`checkout.sessions.create`). `check` turns it into an HTTP method and path using the Stripe OpenAPI file you compare, when that file carries Stripe's SDK metadata (`x-stripeOperations`, present in Stripe's `openapi.spec3.sdk.json`). Use that file for Stripe baselines. Without it, only `customers.retrieve` is mapped. Clients passed in through dependency injection or untyped options, and sub-resource methods such as `customers.createTaxId`, are not mapped; `check` reports how many SDK calls it mapped and how many it could not.
+The scan records the call (`checkout.sessions.create`). `check` turns it into an HTTP method and path using the Stripe OpenAPI file you compare, when that file carries Stripe's SDK metadata (`x-stripeOperations`, present in Stripe's `openapi.spec3.sdk.json`). Use that file for Stripe baselines. Without it, only `customers.retrieve` is mapped. Methods that `stripe-node` names differently from the spec (`invoices.retrieveUpcoming`, `customers.createTaxId`) are mapped from a built-in table. Clients passed in through dependency injection or untyped options are not found; `check` reports how many SDK calls it mapped and how many it could not.
+
+### Webhooks
+
+Stripe sends webhook payloads in the API version set on the webhook endpoint, which can differ from the version your code is written for. Tell spakona the endpoint's version (Stripe Dashboard, on the endpoint) and `check` also reports payload fields your code reads that Stripe doesn't send in that version:
+
+```bash
+spakona init stripe --webhook-version 2024-06-20    # saved with the baseline
+spakona check --name stripe --webhook-version 2024-06-20    # or for one run
+```
+
+If your code creates the endpoint with a literal `api_version`, spakona uses that. Otherwise the report says the version is unknown. It never calls Stripe to look it up. It finds reads on `event.data.object` inside `case 'invoice.paid':` or `if (event.type === 'invoice.paid')`, on values cast to a Stripe type, and in functions with a Stripe-typed parameter that are handed the payload. It doesn't follow payloads typed as `any` or with your own types.
 
 `spakona providers --repo PATH` lists what a repository defines.
 
@@ -245,7 +266,7 @@ saving a provider definition or baseline, then run check_changes and list only
 the findings that touch our code, with file and line. Don't edit code yet.
 ```
 
-Tools: `list_providers`, `scan_dependencies`, `save_inventory`, `init_provider`, `save_baseline`, `check_changes`, `explain_change`. File paths given to the server are confined to `--root`; without `--root` it uses the directory the host starts it in, and refuses to start in your home folder or `/`. `https://` spec URLs are fetched under the same rules as the CLI. It writes only when `save_inventory`, `init_provider` or `save_baseline` is called. It cannot overwrite a provider definition or replace an existing baseline; use the CLI's `init --force` or `baseline --replace` (which archives the previous record first). `spakona mcp` is the same server as `spakona-mcp`.
+Tools: `list_providers`, `scan_dependencies`, `save_inventory`, `setup_stripe`, `init_provider`, `save_baseline`, `check_changes`, `explain_change`. File paths given to the server are confined to `--root`; without `--root` it uses the directory the host starts it in, and refuses to start in your home folder or `/`. `https://` spec URLs are fetched under the same rules as the CLI. It writes only when `save_inventory`, `setup_stripe`, `init_provider` or `save_baseline` is called. It cannot overwrite a provider definition or replace an existing baseline; use the CLI's `init --force` or `baseline --replace` (which archives the previous record first). `spakona mcp` is the same server as `spakona-mcp`.
 
 [`AGENTS.md`](AGENTS.md) tells a coding agent how to set spakona up in a repository and how to read its results.
 
