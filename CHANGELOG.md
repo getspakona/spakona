@@ -4,6 +4,11 @@ All notable changes to spakona. Dates are release dates.
 
 ## Unreleased
 
+- `spakona init stripe` sets Stripe up in one command: it reads the API version from the code (`apiVersion`) or the installed `stripe` package, saves the provider and the matching baseline, and runs the first check. When the version is unclear, or services run different ones, it stops and asks for `--api-version` instead of guessing. MCP: `setup_stripe`.
+- Stripe SDK methods whose names differ from Stripe's spec are now mapped, 91 in all: `invoices.retrieveUpcoming`, `subscriptionItems.createUsageRecord`, `customers.createTaxId`, `accounts.createLoginLink` and others. The first two were removed in Basil and used to show only as "not mapped".
+- Webhooks: payload reads are found on `event.data.object` without a cast (inside `case 'invoice.paid':` or `if (event.type === ...)`), straight off `event.data.object`, and where `Stripe` types come from a package that re-exports them.
+- Webhooks: with the endpoint's API version (`--webhook-version`, or an `api_version` in code that creates the endpoint), `check` reports payload fields the code reads that Stripe doesn't send in that version (`webhook_property_missing`). These count for `--fail-on-match`. Without it, the report says the version is unknown.
+- `webhooks.constructEvent` no longer counts as an unmapped API call.
 - Anonymous, opt-out usage telemetry for `check` and the MCP server. The first run sends nothing: the CLI prints a notice, and the MCP server returns one as `telemetry_notice` in its first tool result for the agent to pass on; CI and `--offline` runs never send. Turn it off with `spakona telemetry disable`, `SPAKONA_NO_TELEMETRY=1`, `DO_NOT_TRACK=1` or `--no-telemetry`. Every event is listed at https://spakona.dev/telemetry. No new dependency.
 - The MCP server has a `spakona://telemetry` resource that states what it sends.
 - Added an agent skill, `skills/spakona/SKILL.md`, and a one-paste setup prompt in the README.

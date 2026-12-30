@@ -125,6 +125,7 @@ def render_check(result: dict) -> str:
     lines.append(f"Scanned   {scanned}")
     if sdk.get("hint"):
         lines.append(f"{'':10}{sdk['hint']}")
+    lines.extend(_webhook_lines(result))
     excluded = inventory.get("excluded_dirs") or []
     if excluded:
         shown = ", ".join(f"{d['path']}/ ({_plural(d['typescript_files'], '.ts file')})" for d in excluded[:4])
@@ -171,6 +172,25 @@ def render_check(result: dict) -> str:
             held = "".join("; " + n for n in notes)
             lines.append(f"CI: passing ({', '.join('--' + f for f in ci['flags'])}){held}.")
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _webhook_lines(result: dict) -> list[str]:
+    hooks = result.get("webhooks")
+    if not hooks:
+        return []
+    if not hooks["payload_reads"]:
+        return [f"Webhooks  Found where events are verified ({hooks['handlers'][0]['file']}:{hooks['handlers'][0]['line']}), but no payload field reads it can follow."] if hooks["handlers"] else []
+    reads = _plural(hooks["payload_reads"], "place") + (" reads" if hooks["payload_reads"] == 1 else " read") + " fields from a payload"
+    if not hooks["version"]:
+        lines = [f"Webhooks  {reads}. Payloads use the API version set on the endpoint in Stripe, not the code's.",
+                 f"{'':10}Unknown here, so not compared. Look it up in the Stripe Dashboard, then pass --webhook-version."]
+        return lines + ([f"{'':10}{hooks['note']}"] if hooks.get("note") else [])
+    source = f"from {hooks['version_source']}" if hooks["version_source"] != "baseline" else "saved with the baseline"
+    if hooks["version"] == hooks["code_version"]:
+        return [f"Webhooks  {reads}. Endpoint version {hooks['version']} ({source}) matches the code's."]
+    missing = sum(f["rule"] == "webhook_property_missing" for f in result.get("findings", []))
+    verdict = f"{_plural(missing, 'field')} the code reads {'is' if missing == 1 else 'are'} missing today" if missing else "no field it was seen reading is missing"
+    return [f"Webhooks  {reads}. Endpoint sends {hooks['version']} ({source}), the code is written for {hooks['code_version']}: {verdict}."]
 
 
 def _order(f: dict) -> tuple:

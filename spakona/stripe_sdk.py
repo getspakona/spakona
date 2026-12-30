@@ -14,9 +14,13 @@ import posixpath
 import re
 from typing import Callable
 
+from .stripe_data import SDK_METHODS
+
 IDENT = r"[A-Za-z_$][\w$]*"
 VALUE_IMPORT = re.compile(r"\bimport\s+(?!type\b)(?:Stripe\b|\{[^}]*\bStripe\b[^}]*\})[^;]*?from\s*['\"]stripe['\"]|\brequire\s*\(\s*['\"]stripe['\"]\s*\)")
 ANY_IMPORT = re.compile(r"\bimport\s+(?:type\s+)?(?:Stripe\b|\{[^}]*\bStripe\b[^}]*\}|\*\s+as\s+Stripe\b)[^;]*?from\s*['\"]stripe['\"]|\brequire\s*\(\s*['\"]stripe['\"]\s*\)")
+# `import type { Stripe } from "@acme/billing"`: a package that re-exports the Stripe namespace. Only for reading types.
+TYPES_IMPORT = re.compile(r"\bimport\s+(?:type\s+)?(?:Stripe\b|\{[^}]*\bStripe\b[^}]*\})[^;]*?from\s*['\"]")
 NEW_BINDING = re.compile(rf"\b(?:const|let|var)\s+({IDENT})\s*(?::[^=;\n]+)?=(?!=)[^;=]{{0,200}}?\bnew\s+Stripe\s*\(")
 NEW_ASSIGN = re.compile(rf"(?<![\w$.])({IDENT})\s*(?:\?\?=|\|\|=|=)\s*new\s+Stripe\s*\(")
 NEW_THIS = re.compile(rf"\bthis\.({IDENT})\s*=\s*new\s+Stripe\s*\(")
@@ -275,6 +279,8 @@ class StripeResolver:
             pattern = re.compile(rf"(?<![\w$.]){prefix}\s*\.\s*({IDENT}(?:\s*\.\s*{IDENT}){{1,3}})\s*\(")
             for match in pattern.finditer(source):
                 chain = re.sub(r"\s+", "", match.group(1))
+                if chain.startswith("webhooks."):
+                    continue  # constructEvent and friends verify a signature locally; they call no endpoint
                 line = source.count("\n", 0, match.start()) + 1
                 method, path = BUILTIN.get(chain, (None, None))
                 fields, use, reason = result_use(source, match.start(), match.end())
@@ -286,9 +292,13 @@ class StripeResolver:
                     **({"result_use_reason": reason} if reason else {}),
                 })
         calls = [found[key] for key in sorted(found)]
-        if ANY_IMPORT.search(source):
+        types = ANY_IMPORT.search(source) or TYPES_IMPORT.search(source)
+        if types:
             seen = {ref["line"] for ref in calls}
             calls.extend(ref for ref in typed_reads(source, relative, provider) if ref["line"] not in seen)
+        if types or clients or factories:
+            seen = {ref["line"] for ref in calls}
+            calls.extend(ref for ref in untyped_payload_reads(source, relative, provider) if ref["line"] not in seen)
         return calls
 
 
@@ -443,7 +453,8 @@ def sdk_operations(spec: dict) -> dict[str, tuple[str, str]]:
 
     Uses ``x-stripeResource`` and ``x-stripeOperations`` (present in Stripe's
     ``openapi.spec3.sdk.json``). Sub-resource methods that stripe-node folds into a
-    parent (for example ``customers.createTaxId``) are not derived and stay unmapped.
+    parent (``customers.createTaxId``) or renames (``invoices.retrieveUpcoming``) come from
+    SDK_METHODS, and only when this spec has the endpoint.
     """
     operations: dict[str, tuple[str, str]] = {}
     schemas = spec.get("components", {}).get("schemas", {}) if isinstance(spec.get("components"), dict) else {}
@@ -466,12 +477,127 @@ def sdk_operations(spec: dict) -> dict[str, tuple[str, str]]:
             method = _camel(name)
             method = {"delete": "del"}.get(method, method)
             operations.setdefault(f"{prefix}{_plural(_lower_first(resource['class_name']))}.{method}", (verb.upper(), path))
+    if operations:
+        paths = {(verb.upper(), _shape(path)): path for path, item in spec.get("paths", {}).items() if isinstance(item, dict) for verb in item}
+        for chain, (verb, path) in SDK_METHODS.items():
+            if (verb, _shape(path)) in paths:
+                operations[chain] = (verb, paths[verb, _shape(path)])
     return operations
+
+
+def _shape(path: str) -> str:
+    return re.sub(r"\{[^/{}]+\}", "{}", path)
 
 
 TYPED_CAST = re.compile(rf"\b(?:const|let|var)\s+({IDENT})\s*(?::[^=;\n]+)?=[^;\n]*?\bas\s+Stripe\.([A-Z]\w*(?:\.[A-Z]\w*)*)(?![\w$.<\[])")
 TYPED_ANNOTATION = re.compile(rf"(?<![\w$.])({IDENT})\s*\??\s*:\s*Stripe\.([A-Z]\w*(?:\.[A-Z]\w*)*)(\[\])?(?![\w$.<\[])")
 ELEMENT_CALLBACK = r"\s*\??\.\s*(?:filter|map|forEach|find|findLast|some|every|flatMap|sort)\s*\(\s*(?:async\s*)?\(?\s*({ident})\b"
+
+
+PAYLOAD = r"\.\s*data\s*\??\.\s*object\b"
+UNTYPED_PAYLOAD = re.compile(rf"\b(?:const|let|var)\s+(?:({IDENT})|\{{([^{{}}]*)\}})\s*=\s*({IDENT}(?:\s*\.\s*{IDENT})*?)\s*\??{PAYLOAD}\s*(?:!\s*)?(?=;|\n|$)")
+DIRECT_READ = re.compile(rf"(?<![\w$.])({IDENT}(?:\s*\.\s*{IDENT})*?)\s*\??{PAYLOAD}(?:\s*as\s+Stripe\.([A-Z]\w*(?:\.[A-Z]\w*)*)\s*\))?\s*!?\s*\??\.\s*({IDENT})")
+EVENT_NAME = r"['\"]([a-z0-9_]+(?:\.[a-z0-9_]+)+)['\"]"
+CASES = re.compile(rf"(?:\bcase\s*{EVENT_NAME}\s*:\s*)+\{{?")
+TYPE_TEST = re.compile(r"\bif\s*\(([^{};]*?\.type\s*===?[^{};]*?)\)\s*\{")
+EVENT_PARAM = r"(?<![\w$.]){name}\s*:\s*Stripe\.([A-Z]\w*Event)\b"
+CONSTRUCT_EVENT = re.compile(r"\bwebhooks\s*\.\s*constructEvent(?:Async)?\s*\(")
+ENDPOINT_CREATE = re.compile(r"\bwebhookEndpoints\s*\.\s*create\s*\(")
+ENDPOINT_VERSION = re.compile(r"\bapi_version\s*:\s*['\"]([^'\"]+)['\"]")
+PAYLOAD_ARGUMENT = re.compile(rf"(?<![\w$])({IDENT})\s*\(\s*(?:[^()]*?,\s*)?(?:{IDENT}\s*\.\s*)*?{IDENT}\s*{PAYLOAD}")
+DECLARED_AS = re.compile(rf"(?:\bfunction\s*\*?\s*({IDENT})|\b(?:const|let|var)\s+({IDENT})\s*=\s*(?:async\s*)?|({IDENT}))\s*\([^()]*$")
+
+
+def webhook_facts(source: str) -> dict:
+    """Where this file verifies webhook events, and API versions it gives to endpoints it creates."""
+    line = lambda index: source.count("\n", 0, index) + 1
+    versions = []
+    for match in ENDPOINT_CREATE.finditer(source):
+        found = ENDPOINT_VERSION.search(_scope_tail(source, match.end()))
+        if found:
+            versions.append({"line": line(match.start()), "version": found.group(1)})
+    return {"handlers": [line(m.start()) for m in CONSTRUCT_EVENT.finditer(source)], "endpoint_versions": versions}
+
+
+def _payload_events(source: str, start: int, event: str) -> list[str]:
+    """Event types whose payload is in scope at start: the enclosing `case 'x':` or `if (event.type === 'x')`."""
+    best: tuple[int, list[str]] = (-1, [])
+    for pattern in (CASES, TYPE_TEST):
+        for match in pattern.finditer(source, max(0, start - 8000), start):
+            if match.end() <= best[0] or not _still_open(source, match.end(), start):
+                continue
+            if pattern is TYPE_TEST and re.search(r"!==?|&&\s*!", match.group(1)):
+                continue
+            names = re.findall(EVENT_NAME, match.group(0))
+            best = (match.end(), names)
+    if best[1]:
+        return best[1]
+    typed = re.findall(EVENT_PARAM.format(name=re.escape(event)), source[:start])
+    return typed[-1:]
+
+
+def _still_open(source: str, start: int, end: int) -> bool:
+    """Is the block (or switch case) that begins at start still the one enclosing end?"""
+    depth, quote, escaped = 0, None, False
+    for index in range(start, end):
+        char = source[index]
+        if quote:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+        elif char in "'\"`":
+            quote = char
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth < 0:
+                return False
+        elif depth == 0 and source.startswith("default", index) and re.match(r"default\s*:", source[index:index + 12]) and not re.match(r"[\w$.]", source[index - 1]):
+            return False
+    return True
+
+
+def untyped_payload_reads(source: str, relative: str, provider: str | None) -> list[dict]:
+    """Reads on `const invoice = event.data.object` or straight off event.data.object, where TypeScript narrows the type from the event name."""
+    found = []
+
+    def add(start: int, fields: set[str], **kind) -> None:
+        found.append({
+            "file": relative, "line": source.count("\n", 0, start) + 1, "kind": "sdk_typed_value", "provider": provider, "package": "stripe",
+            **kind, "origin": "webhook", "host": "api.stripe.com", "confidence": "event_type_field_read",
+            "response_fields": sorted(fields), "result_use": "fields_read",
+        })
+
+    for match in DIRECT_READ.finditer(source):  # event.data.object.customer, (event.data.object as Stripe.Invoice).customer
+        if match.group(2):
+            add(match.start(), {match.group(3)}, sdk_type=match.group(2))
+        elif events := _payload_events(source, match.start(), re.sub(r"\s+", "", match.group(1)).rsplit(".", 1)[-1]):
+            add(match.start(), {match.group(3)}, webhook_events=sorted(set(events)))
+    for match in UNTYPED_PAYLOAD.finditer(source):
+        events = _payload_events(source, match.start(), re.sub(r"\s+", "", match.group(3)).rsplit(".", 1)[-1])
+        if not events:
+            continue
+        if match.group(2) is not None:
+            keys = [part.split(":", 1)[0].split("=", 1)[0].strip() for part in match.group(2).split(",")]
+            fields = {k for k in keys if re.fullmatch(IDENT, k)}
+        else:
+            fields = _plain_reads(match.group(1), _scope_tail(source, match.end()))
+        if fields:
+            add(match.start(), fields, webhook_events=sorted(set(events)))
+    return found
+
+
+def payload_callees(source: str) -> set[str]:
+    """Functions handed a webhook payload: `handlePaid(event.data.object as Stripe.Invoice)`, or a variable bound to one."""
+    names = {m.group(1) for m in PAYLOAD_ARGUMENT.finditer(source)}
+    bound = {m.group(1) for m in re.finditer(rf"\b(?:const|let|var)\s+({IDENT})\s*(?::[^=;\n]+)?=\s*[^;\n]*?{PAYLOAD}", source)}
+    for name in bound:
+        names |= {m.group(1) for m in re.finditer(rf"(?<![\w$])({IDENT})\s*\((?:[^()]*?,)?\s*{re.escape(name)}\s*[,)]", source)}
+    return names - NOT_METHODS
 
 
 def typed_reads(source: str, relative: str, provider: str | None) -> list[dict]:
@@ -514,11 +640,16 @@ def typed_reads(source: str, relative: str, provider: str | None) -> list[dict]:
                 fields = _plain_reads(name, tail)
             if not fields:
                 continue
+            origin, declared_in = {}, None if declared else DECLARED_AS.search(source, max(0, match.start() - 400), match.start())
+            if declared and re.search(PAYLOAD, source[match.start():match.end() + (statement.end() if statement else 0)]):
+                origin = {"origin": "webhook"}
+            elif declared_in:
+                origin = {"parameter_of": next(g for g in declared_in.groups() if g)}
             line = source.count("\n", 0, match.start()) + 1
             entry = found.setdefault((line, type_name), {
                 "file": relative, "line": line, "kind": "sdk_typed_value", "provider": provider, "package": "stripe",
                 "sdk_type": type_name, "host": "api.stripe.com", "confidence": "type_annotation_field_read",
-                "response_fields": [], "result_use": "fields_read",
+                "response_fields": [], "result_use": "fields_read", **origin,
             })
             entry["response_fields"] = sorted(set(entry["response_fields"]) | fields)
     return [found[key] for key in sorted(found)]
@@ -542,3 +673,18 @@ def sdk_types(spec: dict) -> dict[str, str]:
         package = str(resource.get("in_package") or "")
         types.setdefault(f"{package}.{resource['class_name']}" if package else resource["class_name"], key)
     return types
+
+
+def sdk_events(spec: dict) -> dict[str, str]:
+    """Map webhook event names (``invoice.paid``, and the SDK's ``InvoicePaidEvent``) to the schema of data.object."""
+    events: dict[str, str] = {}
+    schemas = spec.get("components", {}).get("schemas", {}) if isinstance(spec.get("components"), dict) else {}
+    for schema in schemas.values() if isinstance(schemas, dict) else []:
+        event = schema.get("x-stripeEvent") if isinstance(schema, dict) else None
+        name = event.get("type") if isinstance(event, dict) else None
+        ref = ((schema.get("properties") or {}).get("object") or {}).get("$ref") if isinstance(name, str) else None
+        if isinstance(ref, str):
+            key = ref.rsplit("/", 1)[-1]
+            events[name] = key
+            events["".join(p[:1].upper() + p[1:] for p in re.split(r"[._]", name)) + "Event"] = key
+    return events

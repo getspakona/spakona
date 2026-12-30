@@ -18,7 +18,7 @@ import yaml
 from . import __version__
 from .fetch import FetchError, fetch_spec
 from .http_flow import literal_result_use
-from .stripe_sdk import ModuleIndex, StripeResolver, sdk_operations, sdk_types
+from .stripe_sdk import ModuleIndex, StripeResolver, payload_callees, sdk_events, sdk_operations, sdk_types, webhook_facts
 
 # 32 MiB fits large provider-published specs; revisit if a real spec exceeds it.
 MAX_SPEC_BYTES = 32 * 1024 * 1024
@@ -279,6 +279,8 @@ def scan_repository(root: Path) -> dict:
         except (SpakonaError, UnicodeDecodeError):
             return None
 
+    webhooks: dict[str, list[dict]] = {"handlers": [], "endpoint_versions": []}
+    callees: set[str] = set()
     stripe = StripeResolver(ModuleIndex(eligible, packages), read_clean)
     for relative in eligible:
         try:
@@ -313,12 +315,22 @@ def scan_repository(root: Path) -> dict:
             })
         clean = _without_comments(source)
         references.extend(stripe.calls(clean, relative, sdk_packages.get("stripe")))
+        if "constructEvent" in clean or "webhookEndpoints" in clean:
+            facts = webhook_facts(clean)
+            webhooks["handlers"].extend({"file": relative, "line": line} for line in facts["handlers"])
+            webhooks["endpoint_versions"].extend({"file": relative, **item} for item in facts["endpoint_versions"])
+        if re.search(r"\bdata\s*\??\.\s*object\b", clean):
+            callees |= payload_callees(clean)
         for match in WRAPPER_CALL.finditer(clean):
             if match.group(1) not in WRAPPER_IGNORED:
                 wrapper_calls[f"{match.group(1)}.{match.group(2)}"] += 1
         # These patterns show that the scan cannot prove full coverage.
         if re.search(r"\b(?:fetch|axios)\s*\(\s*[^'\"`]", source) or re.search(r"\bfetch\s*\(\s*['\"`](?!https?://)", source):
             skipped.append({"file": relative, "reason": "possible_dynamic_http_call"})
+    for ref in references:
+        # A typed parameter gets webhook payloads when a function of that name is handed event.data.object somewhere.
+        if ref.pop("parameter_of", None) in callees:
+            ref["origin"] = "webhook_parameter"
     references.sort(key=lambda x: (x["file"], x["line"], x["kind"]))
     skipped.sort(key=lambda x: (x["file"], x["reason"]))
     provider_records = [{key: item[key] for key in ("id", "api_hosts", "sdk_packages")} for item in providers]
@@ -344,7 +356,7 @@ def scan_repository(root: Path) -> dict:
         "coverage": "partial" if skipped or wrapper_calls or any(r["kind"] == "sdk_import" for r in references) else "bounded_static_scan",
         "limits": ["TypeScript only", "literal HTTP URLs and Stripe SDK calls on recognised clients only", "SDK imports alone do not identify endpoints", "providers are user-defined labels and do not imply contract validation", "Stripe clients are followed through local and cross-file imports, factories and Stripe type annotations; dependency injection, dynamic imports and custom base URLs are unresolved", "inline headers are static call-site hints"],
         "unresolved": skipped,
-        "files_scanned": len(file_hashes), "excluded_dirs": excluded_dirs,
+        "files_scanned": len(file_hashes), "excluded_dirs": excluded_dirs, "stripe_webhooks": webhooks,
         "possible_wrapper_calls": {"count": sum(wrapper_calls.values()), "top": [{"call": call, "count": n} for call, n in wrapper_calls.most_common(5)],
                                    "note": "Heuristic count of calls through HTTP-named clients or wrappers; not resolved to endpoints or providers."},
     }
@@ -809,37 +821,91 @@ def _nested_and_additive(add, method: str, path: str, baseline: dict, latest: di
             add(method, path, "response_enum_value_added", f"Response property {item} has {len(added)} new value(s): {shown}", top(item), severity="additive", nested=nested)
 
 
-def _typed_value_findings(findings: list[dict], baseline: dict, latest: dict, inventory: dict, baseline_hash: str, latest_hash: str) -> None:
-    """Removed properties read on values typed as a Stripe object (webhook payloads, objects passed between functions)."""
-    refs = [r for r in inventory.get("references", []) if r.get("kind") == "sdk_typed_value"]
+def _typed_refs(inventory: dict, specs: list[dict]) -> list[tuple[str, str, dict]]:
+    """(Stripe type, component schema, reference) for every field read on a Stripe-typed value or webhook payload."""
+    types: dict[str, str] = {}
+    events: dict[str, str] = {}
+    for spec in specs:
+        for name, key in sdk_types(spec).items():
+            types.setdefault(name, key)
+        for name, key in sdk_events(spec).items():
+            events.setdefault(name, key)
+    names = {}
+    for name, key in types.items():
+        names.setdefault(key, name)
+    found = []
+    for ref in inventory.get("references", []):
+        if ref.get("kind") != "sdk_typed_value":
+            continue
+        if ref.get("webhook_events"):
+            keys = {events.get(event) for event in ref["webhook_events"]}
+            key = keys.pop() if len(keys) == 1 else None  # several objects: can't say which one is read
+            name = names.get(key)
+            ref = {**ref, "sdk_type": name}
+        else:
+            name = ref.get("sdk_type", "")
+            key = types.get(name)
+        if key and name:
+            found.append((name, key, ref))
+    return found
+
+
+def _object_properties(spec: dict, key: str) -> dict[str, dict] | None:
+    schemas = (spec.get("components") or {}).get("schemas") or {}
+    props = _schema_properties(spec, schemas[key]) if key in schemas else OPEN
+    return None if props == OPEN else props
+
+
+def _typed_value_findings(findings: list[dict], baseline: dict, latest: dict, inventory: dict, baseline_hash: str, latest_hash: str, webhook: dict | None = None) -> None:
+    """Removed properties read on values typed as a Stripe object (webhook payloads, objects passed between functions).
+
+    webhook is the spec for the webhook endpoint's own API version, when known. Payloads are then compared from
+    that version to the latest one, and against the version the code is written for (webhook_property_missing).
+    """
+    webhook = webhook or {}
+    refs = _typed_refs(inventory, [latest, baseline])
     if not refs:
         return
-    types = sdk_types(latest)
-    for name, key in sdk_types(baseline).items():
-        types.setdefault(name, key)
-    old_schemas = (baseline.get("components") or {}).get("schemas") or {}
-    new_schemas = (latest.get("components") or {}).get("schemas") or {}
-    by_field: dict[tuple[str, str, str], list[dict]] = {}
-    for ref in refs:
-        key = types.get(ref.get("sdk_type", ""))
-        if not key or key not in old_schemas or key not in new_schemas:
+    by_field: dict[tuple[str, str, str, str], list[dict]] = {}
+    for name, key, ref in refs:
+        origin = ref.get("origin")
+        bases = [baseline] if not webhook or origin != "webhook" else []
+        latests = [latest] if bases else []
+        if webhook and origin in {"webhook", "webhook_parameter"}:
+            sent_spec = _apply_known_removals(baseline, webhook["spec"])[0]
+            bases.append(sent_spec)
+            latests.append(_apply_known_removals(webhook["spec"], latest)[0])
+            code = _object_properties(_apply_known_removals(webhook["spec"], baseline)[0], key)
+            sent = _object_properties(sent_spec, key)
+            if code is not None and sent is not None:
+                for field in ref.get("response_fields", []):
+                    if field in code and field not in sent:
+                        by_field.setdefault(("webhook_property_missing", name, key, field), []).append(ref)
+        for old, new in zip(bases, latests):
+            old_props, new_props = _object_properties(old, key), _object_properties(new, key)
+            if old_props is None or new_props is None:
+                continue
+            for field in ref.get("response_fields", []):
+                hits = by_field.setdefault(("object_property_removed", name, key, field), [])
+                if field in old_props and field not in new_props and ref not in hits:
+                    hits.append(ref)
+    for (rule, type_name, key, field), matched in sorted(by_field.items()):
+        if not matched:
             continue
-        old_props = _schema_properties(baseline, old_schemas[key])
-        new_props = _schema_properties(latest, new_schemas[key])
-        if old_props == OPEN or new_props == OPEN:
-            continue
-        for field in ref.get("response_fields", []):
-            if field in old_props and field not in new_props:
-                by_field.setdefault((ref["sdk_type"], key, field), []).append(ref)
-    for (type_name, key, field), matched in sorted(by_field.items()):
-        detail = f"Property {field} removed from {key}"
-        digest = _digest(f"{baseline_hash}:{latest_hash}:TYPE:Stripe.{type_name}:object_property_removed:{detail}".encode())[:16]
+        if rule == "webhook_property_missing":
+            method, applicability = "WEBHOOK", "inferred_field_use_webhook_version"
+            detail = f"Property {field} isn't on {key} in webhook payloads sent as {webhook['version']}; the code is written for {(baseline.get('info') or {}).get('version')}"
+        else:
+            method, applicability = "TYPE", "inferred_field_use_version_unknown"
+            detail = f"Property {field} removed from {key}"
+        digest = _digest(f"{baseline_hash}:{latest_hash}:{method}:Stripe.{type_name}:{rule}:{detail}".encode())[:16]
         findings.append({
-            "id": digest, "method": "TYPE", "path": f"Stripe.{type_name}", "rule": "object_property_removed",
+            "id": digest, "method": method, "path": f"Stripe.{type_name}", "rule": rule,
             "detail": detail, "severity": "potential_breaking", "evidence": "contract_detected",
-            "applicability": "inferred_field_use_version_unknown", "references": sorted(matched, key=lambda r: (r["file"], r["line"])),
+            "applicability": applicability, "references": sorted(matched, key=lambda r: (r["file"], r["line"])),
             "verification": "not_run", "baseline_sha256": baseline_hash, "latest_sha256": latest_hash,
         })
+
 
 # Fields Stripe's changelog says were removed, but that spec3.sdk.json still lists (the SDK spec keeps some
 # fields the public spec3.json drops). Each entry: (schema, property, API version that removed it, source).
@@ -881,7 +947,7 @@ def _apply_known_removals(baseline: dict, latest: dict) -> tuple[dict, list[dict
     return {**latest, "components": components}, applied
 
 
-def compare_specs(baseline: dict, latest: dict, inventory: dict, baseline_hash: str, latest_hash: str, *, include_existing_deprecations: bool = False, include_unread_additive: bool = False) -> dict:
+def compare_specs(baseline: dict, latest: dict, inventory: dict, baseline_hash: str, latest_hash: str, *, include_existing_deprecations: bool = False, include_unread_additive: bool = False, webhook: dict | None = None) -> dict:
     latest, known_removals = _apply_known_removals(baseline, latest)
     old_ops, new_ops = _operations(baseline), _operations(latest)
     sdk_ops = sdk_operations(latest)
@@ -960,7 +1026,7 @@ def compare_specs(baseline: dict, latest: dict, inventory: dict, baseline_hash: 
             state = newly(_resolve(baseline, old_props[name]).get("deprecated") is True, _resolve(latest, new_props[name]).get("deprecated") is True)
             if state:
                 add(method, path, "response_property_deprecated", f"Response property {name} is {'newly ' if state == 'newly' else ''}marked deprecated", name, severity="deprecation")
-    _typed_value_findings(findings, baseline, latest, inventory, baseline_hash, latest_hash)
+    _typed_value_findings(findings, baseline, latest, inventory, baseline_hash, latest_hash, webhook)
     unread_additive = [f for f in findings if f["severity"] == "additive" and not f["applicability"].startswith("inferred_field_use")]
     if not include_unread_additive:
         # Providers add enum values and nullability constantly; they only matter where code reads the field.
@@ -971,7 +1037,7 @@ def compare_specs(baseline: dict, latest: dict, inventory: dict, baseline_hash: 
         "status": "changes_detected" if any(f["severity"] == "potential_breaking" for f in findings) else ("deprecations_detected" if any(f["severity"] == "deprecation" for f in findings) else ("additive_changes_detected" if findings else "no_supported_breaking_changes_detected")),
         "summary": _summary(findings),
         "source": {"baseline_sha256": baseline_hash, "latest_sha256": latest_hash, "server_hosts": sorted(server_paths)},
-        "coverage": {"inventory": inventory.get("coverage", "unknown"), "rules": ["operation removed", "required parameter added", "required request property added", "response property removed", "response property type changed", "nested response property removed", "nested response property type changed", "object property removed (Stripe-typed values)"], "additive_rules": ["response enum value added", "response property became nullable"], "additive_reported": "all" if include_unread_additive else "only where code reads the field", "additive_hidden": 0 if include_unread_additive else len(unread_additive), "nested_depth": MAX_NESTED_DEPTH, "deprecation_rules": ["operation deprecated", "parameter deprecated", "request property deprecated", "response property deprecated"], "include_existing_deprecations": include_existing_deprecations, "sdk_calls": sdk_coverage, "known_removals_applied": known_removals, "limits": ["OpenAPI 3.x with internal JSON Pointer $ref only", "JSON response properties to 3 levels below the top", "simple local fetch/axios field flow is inferred, not proven", "no behavioral or runtime verification", "API version applicability is not evaluated"]},
+        "coverage": {"inventory": inventory.get("coverage", "unknown"), "rules": ["operation removed", "required parameter added", "required request property added", "response property removed", "response property type changed", "nested response property removed", "nested response property type changed", "object property removed (Stripe-typed values)", "webhook property missing (Stripe webhook version differs from the code's)"], "additive_rules": ["response enum value added", "response property became nullable"], "additive_reported": "all" if include_unread_additive else "only where code reads the field", "additive_hidden": 0 if include_unread_additive else len(unread_additive), "nested_depth": MAX_NESTED_DEPTH, "deprecation_rules": ["operation deprecated", "parameter deprecated", "request property deprecated", "response property deprecated"], "include_existing_deprecations": include_existing_deprecations, "sdk_calls": sdk_coverage, "known_removals_applied": known_removals, "limits": ["OpenAPI 3.x with internal JSON Pointer $ref only", "JSON response properties to 3 levels below the top", "simple local fetch/axios field flow is inferred, not proven", "no behavioral or runtime verification", "API version applicability is not evaluated", "webhook payload versions are checked only when given or set in code"]},
         "findings": findings,
     }
 
@@ -1051,7 +1117,7 @@ def _repo_relative(root: Path, path: Path) -> str | None:
         return None
 
 
-def save_baseline(root: Path, name: str, spec_path: str | Path, *, replace: bool = False, provider: str | None = None, offline: bool = False, embed: bool = False) -> dict:
+def save_baseline(root: Path, name: str, spec_path: str | Path, *, replace: bool = False, provider: str | None = None, offline: bool = False, embed: bool = False, extra: dict | None = None) -> dict:
     """Record the contract a check compares against.
 
     A spec from an https:// URL is stored by reference: the URL and the document's sha256, a few
@@ -1073,7 +1139,7 @@ def save_baseline(root: Path, name: str, spec_path: str | Path, *, replace: bool
         relative = _repo_relative(root, Path(local))
         shown = relative or Path(local).name
     record = {"schema_version": 2, "created_at": _utc_now(), "source": shown, "source_kind": source["kind"], "source_sha256": source_hash,
-              "info_version": (spec.get("info") or {}).get("version")}
+              "info_version": (spec.get("info") or {}).get("version"), **(extra or {})}
     if source["kind"] != "url" or embed:
         record["spec"] = compact_spec(spec)
         record["spec_compacted"] = True
@@ -1271,7 +1337,39 @@ def _field_of(finding: dict) -> str | None:
     return match.group(1) if match else None
 
 
-def check_changes(root: Path, name: str, latest: str | Path | None = None, *, provider: str | None = None, offline: bool = False, repo: Path | None = None, include_existing_deprecations: bool = False, include_unread_additive: bool = False) -> dict:
+def _webhook_version(root: Path, record: dict, inventory: dict, override: str | None, offline: bool) -> tuple[dict | None, dict | None]:
+    """The API version Stripe sends this code's webhooks in: (its spec, what to report), or (None, ...) when unknown.
+
+    It's a setting on the webhook endpoint in Stripe, not in the code, so it comes from --webhook-version, from the
+    baseline (init stripe --webhook-version), or from code that creates the endpoint with an api_version.
+    """
+    from .stripe_setup import require_spec_url, webhook_record
+
+    facts = inventory.get("stripe_webhooks") or {}
+    reads = sum(r.get("kind") == "sdk_typed_value" and "origin" in r for r in inventory.get("references", []))
+    report = {"handlers": facts.get("handlers", []), "payload_reads": reads, "version": None, "version_source": None}
+    saved = record.get("webhook")
+    if override:
+        require_spec_url(override)
+        entry, source = webhook_record(root, override, offline=offline), "--webhook-version"
+    elif isinstance(saved, dict):
+        entry, source = saved, "baseline"
+    else:
+        if not facts.get("handlers") and not reads:
+            return None, None
+        created = {item["version"] for item in facts.get("endpoint_versions", [])}
+        if len(created) != 1:
+            return None, report
+        where = facts["endpoint_versions"][0]
+        try:
+            entry, source = webhook_record(root, created.pop(), offline=offline), f"{where['file']}:{where['line']}"
+        except SpakonaError as exc:
+            return None, {**report, "note": str(exc)}
+    spec = _baseline_spec(root, entry, offline)
+    return {"version": entry["version"], "spec": spec}, {**report, "version": entry["version"], "version_source": source}
+
+
+def check_changes(root: Path, name: str, latest: str | Path | None = None, *, provider: str | None = None, offline: bool = False, repo: Path | None = None, include_existing_deprecations: bool = False, include_unread_additive: bool = False, webhook_version: str | None = None) -> dict:
     target = baseline_path(root, name)
     try:
         record = json.loads(_read_bounded(target, MAX_SPEC_BYTES))
@@ -1283,6 +1381,7 @@ def check_changes(root: Path, name: str, latest: str | Path | None = None, *, pr
     latest_path, latest_info = resolve_spec(root, latest_source(root, latest, provider, record.get("provider")), offline=offline)
     latest_spec, latest_hash = load_spec(latest_path)
     inventory = scan_repository(repo or root)
+    webhook, webhook_report = _webhook_version(root, record, inventory, webhook_version, offline)
     inventory["confirmation"] = "unconfirmed"
     confirmation_path = (repo or root).resolve(strict=True) / STATE_DIR / "inventory.json"
     if confirmation_path.exists():
@@ -1293,7 +1392,9 @@ def check_changes(root: Path, name: str, latest: str | Path | None = None, *, pr
             inventory["confirmation"] = "confirmed" if prior.get("inventory", {}).get("scan_id") == inventory["scan_id"] else "stale"
         except (json.JSONDecodeError, AttributeError):
             inventory["confirmation"] = "invalid_saved_inventory"
-    result = compare_specs(baseline_spec, latest_spec, inventory, record["source_sha256"], latest_hash, include_existing_deprecations=include_existing_deprecations, include_unread_additive=include_unread_additive)
+    result = compare_specs(baseline_spec, latest_spec, inventory, record["source_sha256"], latest_hash, include_existing_deprecations=include_existing_deprecations, include_unread_additive=include_unread_additive, webhook=webhook)
+    if webhook_report:
+        result["webhooks"] = {**webhook_report, "code_version": (baseline_spec.get("info") or {}).get("version")}
     hold_back_unnamed(result, (repo or root).resolve(strict=True))
     result.update({"baseline": {"name": name, "created_at": record.get("created_at"), "source": record.get("source"), "provider": record.get("provider")},
                    "latest": {**latest_info, "info_version": (latest_spec.get("info") or {}).get("version"), "observed_at": _utc_now()}, "inventory": inventory})
@@ -1315,11 +1416,12 @@ MIGRATION_GUIDANCE = {
     "request_property_deprecated": "Stop sending this request property, or confirm the provider's replacement, before it is removed.",
     "response_property_deprecated": "Stop relying on this response property; find the provider's replacement field before it is removed.",
     "object_property_removed": "Find where this typed object comes from (an API response, or a webhook event's data.object) and follow the provider's replacement field. Webhook payloads use the API version set on the webhook endpoint, not the SDK's apiVersion, so they can change on a different schedule.",
+    "webhook_property_missing": "Your webhook endpoint sends payloads in a different API version from the one this code is written for, so this read is undefined today. Either create an endpoint on the code's version and switch over, or read the field that the endpoint's version sends. Check the endpoint's version in the Stripe Dashboard first.",
 }
 
 
-def explain_change(root: Path, name: str, latest: str | Path | None, finding_id: str, *, provider: str | None = None, offline: bool = False) -> dict:
-    report = check_changes(root, name, latest, provider=provider, offline=offline)
+def explain_change(root: Path, name: str, latest: str | Path | None, finding_id: str, *, provider: str | None = None, offline: bool = False, webhook_version: str | None = None) -> dict:
+    report = check_changes(root, name, latest, provider=provider, offline=offline, webhook_version=webhook_version)
     finding = next((item for item in report["findings"] if item["id"] == finding_id), None)
     if finding is None:
         raise SpakonaError("finding_not_found", "Finding is absent from this baseline/latest comparison")

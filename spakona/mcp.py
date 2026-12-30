@@ -11,11 +11,13 @@ from pathlib import Path
 
 from . import __version__, telemetry
 from .core import SpakonaError, check_changes, explain_change, init_provider, list_providers, safe_path, save_baseline, save_inventory, scan_repository
+from .stripe_setup import setup_stripe
 
 PROTOCOL_VERSION = "2025-11-25"
 INSTRUCTIONS = (
     "spakona finds which TypeScript call sites in this repository an OpenAPI change may break. "
-    "Workflow: init_provider (from the provider's OpenAPI spec, with sdk_packages), then save_baseline "
+    "For Stripe: setup_stripe finds the API version and saves everything, then check_changes with name 'stripe'. "
+    "For any other API: init_provider (from the provider's OpenAPI spec, with sdk_packages), then save_baseline "
     "from the spec for the API version the code is pinned to (not today's spec), then check_changes, "
     "then explain_change for a finding. Every finding is a potential break, never a confirmed one, and "
     "no findings does not mean compatible. Don't create provider definitions or baselines the user "
@@ -50,6 +52,12 @@ TOOLS = [
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     },
     {
+        "name": "setup_stripe",
+        "description": "Set this repository up for Stripe checks in one step: read the API version from the code or the installed stripe package, then save the provider definition and the matching baseline (named 'stripe'). Stops with an error, writing nothing, when the version is unclear; ask the user and pass api_version. webhook_version is the API version set on the webhook endpoint in Stripe; ask the user, never guess it. Doesn't overwrite an existing baseline.",
+        "inputSchema": {"type": "object", "properties": {"api_version": {"type": "string"}, "webhook_version": {"type": "string"}}, "additionalProperties": False},
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True},
+    },
+    {
         "name": "save_baseline",
         "description": "Save a user-supplied OpenAPI 3.x file as a new local named baseline. Existing baselines cannot be replaced through MCP.",
         "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "spec": {"type": "string", "description": "Path relative to the configured repository"}}, "required": ["name", "spec"], "additionalProperties": False},
@@ -58,13 +66,13 @@ TOOLS = [
     {
         "name": "check_changes",
         "description": "Compare a named local baseline to a user-supplied latest OpenAPI file; map supported breaking changes and deprecations to recognized TypeScript call sites, including Stripe SDK calls.",
-        "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "latest": {"type": "string", "description": "Path relative to the configured repository, or an https:// URL. Omit to pull the provider's latest_spec_url."}, "provider": {"type": "string"}, "offline": {"type": "boolean"}, "include_existing_deprecations": {"type": "boolean"}, "include_unread_additive": {"type": "boolean"}}, "required": ["name"], "additionalProperties": False},
+        "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "latest": {"type": "string", "description": "Path relative to the configured repository, or an https:// URL. Omit to pull the provider's latest_spec_url."}, "provider": {"type": "string"}, "offline": {"type": "boolean"}, "include_existing_deprecations": {"type": "boolean"}, "include_unread_additive": {"type": "boolean"}, "webhook_version": {"type": "string", "description": "API version set on the Stripe webhook endpoint, if the user knows it"}}, "required": ["name"], "additionalProperties": False},
         "annotations": {"readOnlyHint": True},
     },
     {
         "name": "explain_change",
         "description": "Explain one finding, its source hashes, call sites, migration considerations, and unverified steps.",
-        "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "latest": {"type": "string"}, "provider": {"type": "string"}, "offline": {"type": "boolean"}, "finding_id": {"type": "string"}}, "required": ["name", "finding_id"], "additionalProperties": False},
+        "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "latest": {"type": "string"}, "provider": {"type": "string"}, "offline": {"type": "boolean"}, "finding_id": {"type": "string"}, "webhook_version": {"type": "string"}}, "required": ["name", "finding_id"], "additionalProperties": False},
         "annotations": {"readOnlyHint": True},
     },
 ]
@@ -107,6 +115,10 @@ def _tool(root: Path, name: str, args: dict) -> dict:
         spec = args["spec"] if args["spec"].startswith("https://") else safe_path(root, args["spec"])
         return init_provider(root, spec, provider_id=_opt_str(args, "id"), name=_opt_str(args, "name"), sdk_packages=packages,
                              latest_spec_url=_opt_str(args, "latest_spec_url"), baseline=_opt_str(args, "baseline"), force=False)
+    if name == "setup_stripe":
+        if set(args) - {"api_version", "webhook_version"}:
+            raise SpakonaError("invalid_arguments", "setup_stripe takes api_version and webhook_version only")
+        return setup_stripe(root, api_version=_opt_str(args, "api_version"), webhook_version=_opt_str(args, "webhook_version"))
     if name == "save_baseline":
         if args.get("replace") is True:
             raise SpakonaError("permission_denied", "MCP cannot replace an existing baseline; review and use the CLI --replace workflow")
@@ -116,11 +128,11 @@ def _tool(root: Path, name: str, args: dict) -> dict:
     if name == "check_changes":
         if not isinstance(args.get("name"), str) or not isinstance(args.get("include_existing_deprecations", False), bool):
             raise SpakonaError("invalid_arguments", "Expected a name string")
-        return check_changes(root, args["name"], _latest_arg(root, args), provider=_opt_str(args, "provider"), offline=args.get("offline") is True, include_existing_deprecations=args.get("include_existing_deprecations", False), include_unread_additive=args.get("include_unread_additive") is True)
+        return check_changes(root, args["name"], _latest_arg(root, args), provider=_opt_str(args, "provider"), offline=args.get("offline") is True, include_existing_deprecations=args.get("include_existing_deprecations", False), include_unread_additive=args.get("include_unread_additive") is True, webhook_version=_opt_str(args, "webhook_version"))
     if name == "explain_change":
         if not all(isinstance(args.get(key), str) for key in ("name", "finding_id")):
             raise SpakonaError("invalid_arguments", "Expected name and finding_id strings")
-        return explain_change(root, args["name"], _latest_arg(root, args), args["finding_id"], provider=_opt_str(args, "provider"), offline=args.get("offline") is True)
+        return explain_change(root, args["name"], _latest_arg(root, args), args["finding_id"], provider=_opt_str(args, "provider"), offline=args.get("offline") is True, webhook_version=_opt_str(args, "webhook_version"))
     raise SpakonaError("unknown_tool", f"Unknown tool: {name}")
 
 
