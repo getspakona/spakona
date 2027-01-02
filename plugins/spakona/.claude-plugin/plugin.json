@@ -1,0 +1,14 @@
+{
+  "name": "spakona",
+  "displayName": "Spakona",
+  "version": "0.1.0",
+  "description": "Before you bump your Stripe API version, see which of your TypeScript calls the change is likely to hit.",
+  "author": { "name": "Varun Khanna", "url": "https://spakona.dev" },
+  "homepage": "https://spakona.dev",
+  "repository": "https://github.com/getspakona/spakona",
+  "license": "Elastic-2.0",
+  "keywords": ["stripe", "typescript", "api-upgrade", "breaking-changes", "openapi"],
+  "documentationUrl": "https://github.com/getspakona/spakona#readme",
+  "supportUrl": "https://github.com/getspakona/spakona/issues",
+  "network": { "hosts": ["raw.githubusercontent.com"] }
+}

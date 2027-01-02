@@ -1,0 +1,17 @@
+{
+  "name": "getspakona",
+  "owner": { "name": "Varun Khanna", "url": "https://spakona.dev" },
+  "description": "Check which TypeScript calls a Stripe API version change would hit, from inside Claude Code.",
+  "plugins": [
+    {
+      "name": "spakona",
+      "source": "./plugins/spakona",
+      "description": "Skill: check a Stripe version change before you make it. Start with this one."
+    },
+    {
+      "name": "spakona-mcp",
+      "source": "./plugins/spakona-mcp",
+      "description": "Local MCP server: the same checks as tools, for Stripe and any other OpenAPI 3.x API."
+    }
+  ]
+}

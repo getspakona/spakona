@@ -1,0 +1,13 @@
+{
+  "name": "spakona-mcp",
+  "displayName": "Spakona MCP server",
+  "version": "0.1.0",
+  "description": "Local MCP server that finds which TypeScript call sites an OpenAPI change may break. Stripe SDK aware.",
+  "author": { "name": "Varun Khanna", "url": "https://spakona.dev" },
+  "homepage": "https://spakona.dev",
+  "repository": "https://github.com/getspakona/spakona",
+  "license": "Elastic-2.0",
+  "keywords": ["mcp", "openapi", "stripe", "typescript", "breaking-changes"],
+  "documentationUrl": "https://github.com/getspakona/spakona#mcp-server",
+  "supportUrl": "https://github.com/getspakona/spakona/issues"
+}

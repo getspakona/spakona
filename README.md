@@ -188,6 +188,17 @@ Don't edit my code, commit, or install anything else without asking.
 
 To add the skill without running a check: `npx skills add getspakona/spakona --skill spakona`.
 
+### Claude Code plugin
+
+The same skill as a plugin, for Stripe upgrades. Install the command-line tool first, because the plugin doesn't install it for you:
+
+```bash
+uv tool install spakona==0.1.3      # or: pip install spakona==0.1.3
+claude plugin install spakona --marketplace getspakona/spakona
+```
+
+Then ask Claude "what would break if we upgraded Stripe?", or run `/spakona:spakona`. To get the [MCP server](#mcp-server) as a plugin instead, install `spakona-mcp` from the same marketplace; it needs `uv`.
+
 ## MCP server
 
 spakona ships a local MCP server, so a coding agent can scan the repository it's working in and check a provider's spec change without leaving the chat. It runs on your machine over stdio and sends none of your code anywhere ([usage data](#telemetry) is separate). Each server process is confined to one repository root.
