@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "spakona": {
+      "command": "uvx",
+      "args": ["--from", "spakona==0.1.3", "spakona-mcp", "--root", "${CLAUDE_PROJECT_DIR}"]
+    }
+  }
+}
